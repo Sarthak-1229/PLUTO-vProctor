@@ -67,9 +67,9 @@ export function RoomJoinPage({ onJoinedRoom, onNavigate }) {
               <input
                 type="text"
                 value={codeOrToken}
-                onChange={(e) => setCodeOrToken(e.target.value.toUpperCase())}
-                placeholder="e.g. PLUTO-A1B2-C3D4"
-                className="w-full pl-9 pr-3 py-2.5 border-2 border-black rounded-xl text-xs font-mono font-bold tracking-wider uppercase focus:bg-yellow-50 outline-none"
+                onChange={(e) => setCodeOrToken(e.target.value)}
+                placeholder="e.g. PLUTO-A1B2C3 or invite token"
+                className="w-full pl-9 pr-3 py-2.5 border-2 border-black rounded-xl text-xs font-mono font-bold tracking-wider focus:bg-yellow-50 outline-none"
                 required
               />
             </div>

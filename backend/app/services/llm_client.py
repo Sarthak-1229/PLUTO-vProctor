@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import threading
 from typing import Any, Dict, Optional, Type, TypeVar
 import httpx
@@ -37,6 +38,8 @@ class LLMClient:
 
     def _extract_content_json(self, raw_content: str, response_model: Optional[Type[T]]) -> Any:
         content = raw_content.strip()
+        # Strip <think>...</think> chain-of-thought blocks emitted by Qwen3/reasoning mini models
+        content = re.sub(r"<think>[\s\S]*?</think>", "", content, flags=re.IGNORECASE).strip()
         if content.startswith("```json"):
             content = content[7:]
         elif content.startswith("```"):
@@ -44,10 +47,57 @@ class LLMClient:
         if content.endswith("```"):
             content = content[:-3]
         content = content.strip()
-        parsed_json = json.loads(content)
+        try:
+            parsed_json = json.loads(content)
+        except json.JSONDecodeError:
+            match = re.search(r"\{[\s\S]*\}", content)
+            if not match:
+                raise
+            parsed_json = json.loads(match.group(0))
         if response_model is not None:
             return response_model.model_validate(parsed_json)
         return parsed_json
+
+    @staticmethod
+    def _build_ollama_payload(model_name: str, system_prompt: str, user_prompt: str, temperature: float, num_ctx: int) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "model": model_name,
+            "messages": [
+                {"role": "system", "content": system_prompt + "\nOUTPUT ONLY VALID RAW JSON. NO MARKDOWN, NO COMMENTARY."},
+                {"role": "user", "content": user_prompt},
+            ],
+            "format": "json",
+            "stream": False,
+            "options": {
+                "temperature": temperature,
+                "num_ctx": num_ctx,
+            },
+        }
+        if "qwen3" in model_name.lower():
+            payload["think"] = False
+        return payload
+
+    def _discover_local_ollama_model(self) -> Optional[str]:
+        """Return configured Ollama model if available, or fall back to an installed local mini model."""
+        cached = getattr(self, "_resolved_ollama_model", None)
+        if cached:
+            return cached
+        try:
+            with httpx.Client(timeout=3.0) as client:
+                resp = client.get(f"{self.base_url}/api/tags")
+                if resp.status_code != 200:
+                    return None
+                models = [m.get("name") for m in resp.json().get("models", []) if m.get("name")]
+                if not models:
+                    return None
+                if self.model in models:
+                    self._resolved_ollama_model = self.model
+                else:
+                    qwen_models = [m for m in models if "qwen" in m.lower()]
+                    self._resolved_ollama_model = qwen_models[0] if qwen_models else models[0]
+                return self._resolved_ollama_model
+        except Exception:
+            return None
 
     @staticmethod
     def _quickml_auth_header(api_key: str) -> str:
@@ -220,28 +270,28 @@ class LLMClient:
             return quickml_result
 
         # Layer 2: Local Ollama (Local Workstation)
-        payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": system_prompt + "\nOUTPUT ONLY VALID RAW JSON. NO MARKDOWN, NO COMMENTARY."},
-                {"role": "user", "content": user_prompt},
-            ],
-            "format": "json",
-            "stream": False,
-            "options": {
-                "temperature": self.temperature,
-                "num_ctx": self.num_ctx,
-            },
-        }
-
+        target_model = self._resolved_ollama_model if getattr(self, "_resolved_ollama_model", None) else self.model
         async with _GPU_LOCK:
             for attempt in range(settings.LLM_MAX_RETRIES + 1):
                 try:
+                    payload = self._build_ollama_payload(
+                        target_model, system_prompt, user_prompt, self.temperature, self.num_ctx
+                    )
                     async with httpx.AsyncClient(timeout=self.timeout) as client:
                         resp = await client.post(f"{self.base_url}/api/chat", json=payload)
+                        if resp.status_code == 404:
+                            discovered = self._discover_local_ollama_model()
+                            if discovered and discovered != target_model:
+                                target_model = discovered
+                                payload = self._build_ollama_payload(
+                                    target_model, system_prompt, user_prompt, self.temperature, self.num_ctx
+                                )
+                                resp = await client.post(f"{self.base_url}/api/chat", json=payload)
                         if resp.status_code == 200:
                             data = resp.json()
-                            content = data.get("message", {}).get("content", "").strip()
+                            content = (data.get("message", {}).get("content", "") or "").strip()
+                            if not content and data.get("message", {}).get("thinking"):
+                                content = str(data["message"]["thinking"]).strip()
                             return self._extract_content_json(content, response_model)
                 except (httpx.RequestError, json.JSONDecodeError, ValidationError) as e:
                     if attempt < settings.LLM_MAX_RETRIES:
@@ -268,28 +318,28 @@ class LLMClient:
             return quickml_result
 
         # Layer 2: Local Ollama
+        target_model = self._resolved_ollama_model if getattr(self, "_resolved_ollama_model", None) else self.model
         with _THREAD_GPU_LOCK:
             for attempt in range(settings.LLM_MAX_RETRIES + 1):
                 try:
+                    payload = self._build_ollama_payload(
+                        target_model, system_prompt, user_prompt, self.temperature, self.num_ctx
+                    )
                     with httpx.Client(timeout=self.timeout) as client:
-                        resp = client.post(
-                            f"{self.base_url}/api/chat",
-                            json={
-                                "model": self.model,
-                                "messages": [
-                                    {"role": "system", "content": system_prompt + "\nOUTPUT ONLY VALID RAW JSON. NO MARKDOWN."},
-                                    {"role": "user", "content": user_prompt},
-                                ],
-                                "format": "json",
-                                "stream": False,
-                                "options": {
-                                    "temperature": self.temperature,
-                                    "num_ctx": self.num_ctx,
-                                },
-                            },
-                        )
+                        resp = client.post(f"{self.base_url}/api/chat", json=payload)
+                        if resp.status_code == 404:
+                            discovered = self._discover_local_ollama_model()
+                            if discovered and discovered != target_model:
+                                target_model = discovered
+                                payload = self._build_ollama_payload(
+                                    target_model, system_prompt, user_prompt, self.temperature, self.num_ctx
+                                )
+                                resp = client.post(f"{self.base_url}/api/chat", json=payload)
                         if resp.status_code == 200:
-                            content = resp.json().get("message", {}).get("content", "").strip()
+                            msg_obj = resp.json().get("message", {})
+                            content = (msg_obj.get("content", "") or "").strip()
+                            if not content and msg_obj.get("thinking"):
+                                content = str(msg_obj["thinking"]).strip()
                             return self._extract_content_json(content, response_model)
                 except Exception as e:
                     if attempt < settings.LLM_MAX_RETRIES:

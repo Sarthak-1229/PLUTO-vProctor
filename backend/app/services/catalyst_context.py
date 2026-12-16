@@ -37,12 +37,13 @@ def is_sdk_installed() -> bool:
 def capture_catalyst_headers(headers: Mapping[str, str], origin_url: str = "") -> bool:
     """Record Catalyst-injected headers (`x-zc-*`) from an incoming AppSail request."""
     global _LAST_REQUEST_ORIGIN
-    if origin_url:
+    if origin_url and (origin_url.startswith("https://") or origin_url.startswith("http://")):
         _LAST_REQUEST_ORIGIN = origin_url.rstrip("/")
 
+    # Security: never capture client-supplied `cookie` or `authorization` headers into process-wide SDK state.
     zc_headers = {
         k: v for k, v in headers.items()
-        if k.lower().startswith("x-zc-") or k.lower().startswith("x-catalyst-") or k.lower() in {"cookie", "authorization"}
+        if k.lower().startswith("x-zc-") or k.lower().startswith("x-catalyst-")
     }
     has_catalyst_identity = any(
         k.lower() in {"x-zc-project-key", "x-zc-projectid", "x-zc-admin-cred-token"}

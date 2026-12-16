@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import abc
+import json
 from typing import Any, Dict, List, Optional
 from backend.app.config import settings
 
@@ -77,16 +78,18 @@ class P2PMediaTransportAdapter(MediaTransportAdapter):
         }
 
     def validate_signal_payload(self, signal_type: str, payload: Dict[str, Any]) -> bool:
-        if not isinstance(payload, dict):
+        if not isinstance(payload, dict) or not isinstance(signal_type, str):
             return False
         if signal_type in ("offer", "answer"):
             sdp = payload.get("sdp")
             type_field = payload.get("type")
-            return bool(sdp and type_field in ("offer", "answer"))
+            return bool(isinstance(sdp, str) and 0 < len(sdp) <= 32768 and type_field in ("offer", "answer"))
         elif signal_type in ("ice_candidate", "ice-candidate"):
             candidate = payload.get("candidate")
-            return bool(candidate is not None)
-        return True
+            return candidate is not None and len(str(candidate)) <= 4096
+        elif signal_type in ("bye", "renegotiate", "media_state"):
+            return len(json.dumps(payload)) <= 4096 if hasattr(payload, "keys") else False
+        return False
 
 
 class SFUMediaTransportAdapter(MediaTransportAdapter):
@@ -120,7 +123,9 @@ class SFUMediaTransportAdapter(MediaTransportAdapter):
         }
 
     def validate_signal_payload(self, signal_type: str, payload: Dict[str, Any]) -> bool:
-        return True
+        if not isinstance(payload, dict) or not isinstance(signal_type, str):
+            return False
+        return signal_type in ("offer", "answer", "ice_candidate", "ice-candidate", "bye", "renegotiate", "media_state")
 
 
 def get_media_transport_adapter() -> MediaTransportAdapter:

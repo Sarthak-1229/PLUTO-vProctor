@@ -106,10 +106,10 @@ class StorageService:
             bucket_name = "pluto-storage"
             self.stratus_bucket = bucket_name
 
-        # Attempt to auto-create bucket if none exists
-        if bucket_name not in discovered_names:
+        # Attempt to auto-create bucket if none exists (skip if Stratus requires first-time Console session)
+        if bucket_name not in discovered_names and not getattr(self, "_stratus_first_session_blocked", False):
             try:
-                from zcatalyst_sdk.types import CredentialUser, RequestMethod
+                from zcatalyst_sdk._constants import CredentialUser, RequestMethod
                 catalyst_app.stratus()._requester.request(
                     method=RequestMethod.POST,
                     path="/bucket",
@@ -120,6 +120,10 @@ class StorageService:
                 if bucket_name not in self._cached_discovered_buckets:
                     self._cached_discovered_buckets.append(bucket_name)
             except Exception as exc:
+                msg = str(exc)
+                if "405" in msg or "OPERATION_NOT_ALLOWED" in msg or "first time" in msg.lower():
+                    self._stratus_first_session_blocked = True
+                    self._last_error = f"Stratus Console activation/bucket needed: {msg}"
                 logger.debug("Auto-creating Stratus bucket skipped/existing: %s", exc)
 
         try:
@@ -147,8 +151,14 @@ class StorageService:
         """Return True if direct REST Stratus endpoint + bucket + key are configured."""
         return bool(self._endpoint() and self._bucket_name() and self._access_key())
 
+    def reset_stratus_probe(self) -> None:
+        """Reset cached 405 block state so an admin check can re-probe Stratus availability."""
+        self._stratus_first_session_blocked = False
+
     def is_sdk_stratus_enabled(self) -> bool:
         """Return True if native Catalyst SDK Stratus bucket is configured and reachable."""
+        if getattr(self, "_stratus_first_session_blocked", False):
+            return False
         return bool(self._bucket_name() and self._get_sdk_bucket() is not None)
 
     def is_stratus_enabled(self) -> bool:
@@ -195,8 +205,11 @@ class StorageService:
                 logger.info("Successfully uploaded %d bytes to Stratus key '%s'", len(content), key)
                 return True
             except Exception as exc:
-                self._last_error = f"put_object failed for {key}: {exc}"
-                logger.warning("Catalyst SDK Stratus put_object failed for %s: %s", key, exc)
+                msg = str(exc)
+                if "405" in msg or "OPERATION_NOT_ALLOWED" in msg or "first time" in msg.lower():
+                    self._stratus_first_session_blocked = True
+                self._last_error = f"put_object failed for {key}: {msg}"
+                logger.warning("Catalyst SDK Stratus put_object failed for %s: %s", key, msg)
 
         if self.is_rest_stratus_enabled():
             return self._upload_to_stratus(key, content)
@@ -274,8 +287,8 @@ class StorageService:
 
         if self.is_stratus_enabled():
             key = f"{subfolder}/{filename}"
-            self.upload_raw_bytes(key, content)
-            return key
+            if self.upload_raw_bytes(key, content):
+                return key
 
         return str(local_path)
 

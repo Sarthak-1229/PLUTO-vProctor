@@ -157,6 +157,9 @@ async def room_websocket_endpoint(
         # 3. Message loop
         while True:
             text = await websocket.receive_text()
+            if len(text) > 65536:
+                await websocket.send_text(json.dumps({"type": "error", "detail": "Message frame exceeds 64KB limit."}))
+                continue
             try:
                 msg = json.loads(text)
             except Exception:

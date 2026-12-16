@@ -111,6 +111,11 @@ def create_room(
     elif assigned_candidate_email:
         candidate_user = db.query(User).filter(User.email == assigned_candidate_email.strip().lower()).first()
 
+    if default_job_id:
+        job_row = db.query(Job).filter(Job.id == default_job_id).first()
+        if not job_row:
+            raise AppError(status_code=404, code="job_not_found", message=f"Job '{default_job_id}' not found.")
+
     raw_code = generate_room_code()
     raw_token = generate_invite_token()
 

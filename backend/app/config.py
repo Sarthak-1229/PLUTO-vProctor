@@ -126,9 +126,8 @@ class Settings(BaseSettings):
         else f"sqlite:///{Path(__file__).resolve().parent / 'pluto.db'}"
     )
 
-    # LLM Settings (Ollama - Local Offline Inference)
+    # LLM Settings (Ollama - Local Offline Inference / Cloud OpenAI-Compatible)
     OLLAMA_BASE_URL: str = "http://localhost:11434"
-    LLM_MODEL: str = "qwen2.5:3b"
     LLM_NUM_CTX: int = 4096
     LLM_KEEP_ALIVE: str = "30s"
     LLM_TEMPERATURE: float = 0.2
@@ -242,24 +241,25 @@ class Settings(BaseSettings):
         return _EPHEMERAL_DEV_SECRET
 
     def validate_runtime_safety(self) -> None:
-        """Fail fast when production settings enable auth/SFU without required security config."""
-        if self.ENVIRONMENT.strip().lower() != "production":
+        """Fail fast when production or staging settings enable auth/SFU without required security config."""
+        env_name = self.ENVIRONMENT.strip().lower()
+        if env_name not in {"production", "staging"}:
             return
         if self.AUTH_ENABLED:
             secret = self.SECRET_KEY.strip()
             lowered = secret.lower()
-            weak_markers = ("change-me", "changeme", "placeholder", "default", "dev-secret")
+            weak_markers = ("change-me", "changeme", "placeholder", "default", "dev-secret", "ephemeral")
             if len(secret) < 32 or any(marker in lowered for marker in weak_markers):
                 raise RuntimeError(
-                    "Unsafe production config: SECRET_KEY must be at least 32 non-placeholder characters when AUTH_ENABLED=True."
+                    "Unsafe runtime config: SECRET_KEY must be at least 32 non-placeholder characters when AUTH_ENABLED=True."
                 )
             if not self.COOKIE_SECURE:
                 raise RuntimeError(
-                    "Unsafe production config: COOKIE_SECURE must be True in production when AUTH_ENABLED=True."
+                    f"Unsafe runtime config: COOKIE_SECURE must be True in {env_name} when AUTH_ENABLED=True."
                 )
         if self.HOSTED_ROOMS_ENABLED and self.MEDIA_TRANSPORT_MODE == "sfu" and not self.SFU_URL.strip():
             raise RuntimeError(
-                "Unsafe production config: SFU_URL is required when MEDIA_TRANSPORT_MODE='sfu'."
+                "Unsafe runtime config: SFU_URL is required when MEDIA_TRANSPORT_MODE='sfu'."
             )
 
     model_config = SettingsConfigDict(env_file=".env", extra="allow")

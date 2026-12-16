@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.app.config import settings
@@ -30,17 +30,17 @@ class AnswerSubmitRequest(BaseModel):
 
 
 class ProctoringEventItem(BaseModel):
-    t_start: float
-    t_end: Optional[float] = None
-    category: str = "Eye Contact"
-    type: str = "GAZE_DIVERGENCE"
-    severity: str = "MEDIUM"
-    points_deducted: float = 1.0
-    reason: str = "Gaze diversion away from monitor"
+    t_start: float = Field(..., ge=0.0, le=86400.0)
+    t_end: Optional[float] = Field(default=None, ge=0.0, le=86400.0)
+    category: str = Field(default="Eye Contact", max_length=64)
+    type: str = Field(default="GAZE_DIVERGENCE", max_length=64)
+    severity: str = Field(default="MEDIUM", max_length=32)
+    points_deducted: float = Field(default=1.0, ge=0.0, le=25.0)
+    reason: str = Field(default="Gaze diversion away from monitor", max_length=500)
 
 
 class BulkProctoringEventsRequest(BaseModel):
-    events: List[ProctoringEventItem]
+    events: List[ProctoringEventItem] = Field(..., min_length=1, max_length=250)
 
 
 class StartInterviewRequest(BaseModel):
@@ -296,10 +296,20 @@ async def upload_recording(
     if len(content) > MAX_VIDEO_SIZE:
         raise HTTPException(status_code=413, detail=f"Recording exceeds maximum permitted size of {MAX_VIDEO_SIZE // (1024*1024)} MB.")
 
-    # MIME sniffing check: WebM (EBML: 0x1A45DFA3) or MP4 (ftyp)
-    if not (content.startswith(b"\x1a\x45\xdf\xa3") or b"ftyp" in content[:32] or b"matroska" in content[:64]):
-        # Soft warning for browser recorded blobs
-        pass
+    # MIME magic-byte verification: WebM/Matroska (EBML 0x1A45DFA3), MP4 (ftyp), Ogg (OggS), WAV/AVI (RIFF)
+    head = content[:64]
+    is_valid_media = (
+        content.startswith(b"\x1a\x45\xdf\xa3")
+        or b"ftyp" in head[:32]
+        or content.startswith(b"OggS")
+        or content.startswith(b"RIFF")
+        or b"matroska" in head.lower()
+    )
+    if not is_valid_media:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported or invalid recording media format. Expected WebM/Matroska, MP4, Ogg, or RIFF audio/video.",
+        )
 
     from backend.app.services.storage_service import storage_service
     storage_service.save_file("recordings", filename, content)
@@ -333,9 +343,11 @@ def get_session_video(
     if not session.video_filename:
         raise HTTPException(status_code=404, detail=f"Recording for session '{sid}' not found.")
 
-    file_path = settings.STORAGE_DIR / "recordings" / session.video_filename
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail="Video file does not exist on disk.")
+    from backend.app.services.storage_service import storage_service
+
+    file_path = storage_service.get_file_path("recordings", session.video_filename)
+    if not file_path or not file_path.exists():
+        raise HTTPException(status_code=404, detail="Video file does not exist in storage.")
 
     return FileResponse(file_path, media_type="video/webm")
 
@@ -353,8 +365,13 @@ def delete_session_data(
         current_user,
     )
 
-    # 1. Delete video recording on disk if present
+    # 1. Delete video recording from local disk & Zoho Stratus if present
     if session.video_filename:
+        try:
+            from backend.app.services.storage_service import storage_service
+            storage_service.delete_file("recordings", session.video_filename)
+        except Exception:
+            pass
         file_path = settings.STORAGE_DIR / "recordings" / session.video_filename
         if file_path.exists():
             try:

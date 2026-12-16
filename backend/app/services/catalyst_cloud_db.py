@@ -234,11 +234,11 @@ def download_db_snapshot_from_filestore() -> Optional[bytes]:
     # If Cache key is missing/cold, inspect File Store folder files directly to find latest snapshot
     if not file_id:
         try:
-            from zcatalyst_sdk.types import CredentialUser
+            from zcatalyst_sdk._constants import CredentialUser
             resp = folder._requester.request(
                 method="GET",
                 path=f"/folder/{folder._id}/file",
-                user=CredentialUser.USER,
+                user=CredentialUser.ADMIN,
             )
             file_list = resp.response_json.get("data") or []
             db_files = [
@@ -354,14 +354,14 @@ def _auto_provision_columns_if_missing(catalyst_app, table_name: str) -> Dict[st
         {"column_name": "data", "data_type": "text"},
     ]
     try:
-        from zcatalyst_sdk.types import CredentialUser
+        from zcatalyst_sdk._constants import CredentialUser
         for col in columns_to_create:
             try:
                 tbl._requester.request(
                     method="POST",
                     path=f"/table/{identifier}/column",
                     json=col,
-                    user=CredentialUser.USER,
+                    user=CredentialUser.ADMIN,
                 )
             except Exception:
                 pass
@@ -373,10 +373,16 @@ def _auto_provision_columns_if_missing(catalyst_app, table_name: str) -> Dict[st
     return _get_table_columns(catalyst_app, table_name)
 
 
+def _sanitize_zcql_literal(value: str) -> str:
+    """Strictly sanitize string literals before ZCQL interpolation."""
+    cleaned = "".join(ch for ch in str(value) if ord(ch) >= 32 and ch != "\x7f")
+    return cleaned.replace("\\", "\\\\").replace("'", "''")
+
+
 def lookup_user_in_datastore(email: str) -> Optional[Dict[str, Any]]:
     """Query Zoho Catalyst Data Store PlutoUsers table for user credentials & profile."""
     clean_email = (email or "").strip().lower()
-    if not clean_email:
+    if not clean_email or len(clean_email) > 254 or any(c in clean_email for c in ";\r\n\x00"):
         return None
 
     catalyst_app = get_catalyst_app(scope="admin")
@@ -393,7 +399,7 @@ def lookup_user_in_datastore(email: str) -> Optional[Dict[str, Any]]:
         col_map = _get_table_columns(catalyst_app, actual_name)
         email_col = col_map.get("email") or col_map.get("username")
 
-        safe_email = clean_email.replace("'", "''")
+        safe_email = _sanitize_zcql_literal(clean_email)
         if email_col:
             q = f"SELECT * FROM {actual_name} WHERE {email_col} = '{safe_email}' LIMIT 1"
             rows = zcql.execute_query(q)
@@ -507,7 +513,7 @@ def mirror_row_to_datastore(table_name: str, row_data: Dict[str, Any], unique_co
         existing_row_id = None
         if actual_unique_col:
             try:
-                safe_val = str(unique_val).replace("'", "''")
+                safe_val = _sanitize_zcql_literal(str(unique_val))
                 zcql = catalyst_app.zcql()
                 existing = zcql.execute_query(
                     f"SELECT ROWID FROM {actual_name} WHERE {actual_unique_col} = '{safe_val}' LIMIT 1"

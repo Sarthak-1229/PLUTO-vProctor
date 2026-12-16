@@ -212,6 +212,7 @@ def register_candidate(
             "password_hash": user.password_hash,
             "full_name": user.full_name,
             "role": user.role,
+            "email_verified": bool(user.email_verified),
             "created_at": user.created_at.isoformat() if user.created_at else "",
         }
         cache_put(f"pluto_usr_{email_hash}", json.dumps(user_cache_payload), expiry_hours=720)
@@ -282,7 +283,7 @@ def authenticate_user(
                 full_name=ds_user.get("full_name") or "Candidate",
                 role=ds_user.get("role") or "candidate",
                 is_active=True,
-                email_verified=True,
+                email_verified=bool(ds_user.get("email_verified", True)),
                 failed_login_attempts=0,
                 token_version=0,
                 created_at=now,
@@ -516,13 +517,15 @@ def rotate_refresh_session(
     try:
         from backend.app.services.catalyst_cloud_db import cache_put
         import json, hashlib
-        email_hash = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:24]
+        norm_email = user.email.strip().lower()
+        email_hash = hashlib.sha256(norm_email.encode("utf-8")).hexdigest()[:24]
         user_cache_payload = {
             "id": user.id,
-            "email": normalized,
+            "email": norm_email,
             "password_hash": user.password_hash,
             "full_name": user.full_name,
             "role": user.role,
+            "email_verified": bool(user.email_verified),
             "created_at": user.created_at.isoformat() if user.created_at else "",
         }
         cache_put(f"pluto_usr_{email_hash}", json.dumps(user_cache_payload), expiry_hours=720)

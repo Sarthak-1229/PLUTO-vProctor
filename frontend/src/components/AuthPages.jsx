@@ -12,7 +12,7 @@ async function safeParseJson(res) {
   }
 }
 
-export function CandidateAuthPage({ mode = 'login', onNavigate, onAuthSuccess }) {
+export function CandidateAuthPage({ mode = 'login', demoEnabled = false, onNavigate, onAuthSuccess }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [fullName, setFullName] = useState('')
@@ -155,10 +155,10 @@ export function CandidateAuthPage({ mode = 'login', onNavigate, onAuthSuccess })
           </button>
         </div>
 
-        {mode === 'login' && (
+        {mode === 'login' && demoEnabled && import.meta.env.DEV && (
           <div className="p-3 bg-[#F4F0EA] border-2 border-black rounded-xl text-xs space-y-2">
             <span className="font-black uppercase text-[10px] tracking-wider text-slate-600">
-              Demo Candidate Accounts (Pre-Seeded):
+              Local Dev Candidate Quick-Fill:
             </span>
             <div className="flex flex-wrap gap-2">
               <button
@@ -182,9 +182,6 @@ export function CandidateAuthPage({ mode = 'login', onNavigate, onAuthSuccess })
                 candidate2@pluto.proctor
               </button>
             </div>
-            <p className="text-[10px] text-slate-500 font-semibold">
-              Password for both: <code className="bg-white px-1 py-0.5 rounded border border-slate-300">Candidate@123</code>
-            </p>
           </div>
         )}
 
@@ -386,24 +383,6 @@ export function AdminLoginPage({ onNavigate, onAuthSuccess }) {
             {error}
           </div>
         )}
-
-        <div className="p-3 bg-[#F4F0EA] border-2 border-black rounded-xl text-xs space-y-2">
-          <span className="font-black uppercase text-[10px] tracking-wider text-slate-600">
-            Default Administrator (Pre-Seeded):
-          </span>
-          <div>
-            <button
-              type="button"
-              onClick={() => {
-                setEmail('admin@pluto.proctor')
-                setPassword('Admin@123456')
-              }}
-              className="px-2.5 py-1 bg-white border border-black rounded-lg text-[11px] font-bold hover:bg-[#FFE600] transition-colors"
-            >
-              Fill: admin@pluto.proctor (Admin@123456)
-            </button>
-          </div>
-        </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <label className="block space-y-1">

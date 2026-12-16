@@ -35,6 +35,8 @@ export function AdminRoomManager({ users = [], onNavigate }) {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [playingVideoSessionId, setPlayingVideoSessionId] = useState(null)
+  const [playingVideoBlobUrl, setPlayingVideoBlobUrl] = useState(null)
+  const [videoLoadError, setVideoLoadError] = useState('')
 
   // New room form state
   const [newTitle, setNewTitle] = useState('')
@@ -115,6 +117,53 @@ export function AdminRoomManager({ users = [], onNavigate }) {
   useEffect(() => {
     loadRoomsAndSets()
   }, [])
+
+  useEffect(() => {
+    if (!playingVideoSessionId) {
+      setPlayingVideoBlobUrl(null)
+      setVideoLoadError('')
+      return undefined
+    }
+    let active = true
+    let objectUrl = null
+    setVideoLoadError('')
+    authFetch(`/api/interview/${playingVideoSessionId}/video`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error('Unable to load session recording.')
+        return res.blob()
+      })
+      .then((blob) => {
+        if (!active) return
+        objectUrl = URL.createObjectURL(blob)
+        setPlayingVideoBlobUrl(objectUrl)
+      })
+      .catch((err) => {
+        if (active) setVideoLoadError(err.message || 'Unable to load session recording.')
+      })
+    return () => {
+      active = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [playingVideoSessionId])
+
+  const handleDownloadPdf = async (sid) => {
+    setError('')
+    try {
+      const res = await authFetch(`/api/report/${sid}/pdf`)
+      if (!res.ok) throw new Error('Unable to export PDF dossier.')
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `PLUTO_vProctor_Report_${sid}.pdf`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch (err) {
+      setError(err.message || 'Failed to download PDF dossier.')
+    }
+  }
 
   const handleAddQuestionToBuilder = () => {
     setQsetQuestions((prev) => [
@@ -787,15 +836,14 @@ export function AdminRoomManager({ users = [], onNavigate }) {
                                 <FileText className="w-3.5 h-3.5" />
                                 <span>View Evaluation Report</span>
                               </button>
-                              <a
-                                href={`/api/report/${selectedRoom.active_session_id}/pdf`}
-                                target="_blank"
-                                rel="noreferrer"
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadPdf(selectedRoom.active_session_id)}
                                 className="px-3 py-1.5 rounded-lg bg-white border-2 border-black text-xs font-black uppercase shadow-[2px_2px_0px_0px_#000] hover:bg-gray-100 flex items-center space-x-1"
                               >
                                 <Download className="w-3.5 h-3.5" />
                                 <span>PDF Dossier</span>
-                              </a>
+                              </button>
                             </>
                           ) : (
                             <span className="text-[11px] text-gray-500 italic">
@@ -1651,13 +1699,19 @@ export function AdminRoomManager({ users = [], onNavigate }) {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="aspect-video bg-black rounded-xl overflow-hidden border border-black">
-              <video
-                controls
-                autoPlay
-                src={`/api/interview/${playingVideoSessionId}/video`}
-                className="w-full h-full object-contain"
-              />
+            <div className="aspect-video bg-black rounded-xl overflow-hidden border border-black flex items-center justify-center">
+              {videoLoadError ? (
+                <p className="text-xs font-bold text-red-400 px-4 text-center">{videoLoadError}</p>
+              ) : playingVideoBlobUrl ? (
+                <video
+                  controls
+                  autoPlay
+                  src={playingVideoBlobUrl}
+                  className="w-full h-full object-contain"
+                />
+              ) : (
+                <p className="text-xs font-bold text-gray-300">Loading authenticated video stream...</p>
+              )}
             </div>
           </div>
         </div>

@@ -60,6 +60,19 @@ def _load_application() -> None:
             except Exception as copy_err:
                 print(f"[PLUTO AppSail] DB copy skipped: {copy_err}", flush=True)
 
+        # Step 0.5: Load git-ignored AppSail runtime secrets file if present (Console env vars take precedence)
+        env_secrets_file = _here / ".env.appsail"
+        if env_secrets_file.is_file():
+            for raw_line in env_secrets_file.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and v and k not in os.environ:
+                    os.environ[k] = v
+
         from backend.app.config import settings
         from backend.app.db.bootstrap import ensure_database_ready
         from backend.app.main import app as fastapi_app

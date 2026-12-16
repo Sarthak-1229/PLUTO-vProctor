@@ -54,6 +54,7 @@ function MainApp() {
   // Auth & Routing State
   const [authReady, setAuthReady] = useState(false)
   const [authEnabled, setAuthEnabled] = useState(false)
+  const [demoCredentialsEnabled, setDemoCredentialsEnabled] = useState(false)
   const [currentUser, setCurrentUser] = useState(null)
   const [pathname, setPathname] = useState(() =>
     typeof window !== 'undefined' ? window.location.pathname : '/',
@@ -124,6 +125,7 @@ function MainApp() {
 
     async function initAuth() {
       let enabled = isHostedOrigin
+      let demoEnabled = false
       const maxAttempts = isHostedOrigin ? 4 : 1
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         try {
@@ -131,6 +133,7 @@ function MainApp() {
           if (cfgRes.ok) {
             const cfg = await cfgRes.json()
             enabled = Boolean(cfg.auth_enabled)
+            demoEnabled = Boolean(cfg.demo_credentials_enabled)
             break
           }
         } catch {
@@ -140,7 +143,10 @@ function MainApp() {
           await new Promise((resolve) => setTimeout(resolve, 1200 * (attempt + 1)))
         }
       }
-      if (active) setAuthEnabled(enabled)
+      if (active) {
+        setAuthEnabled(enabled)
+        setDemoCredentialsEnabled(demoEnabled)
+      }
 
       let restoredUser = null
       if (readCookie('pluto_csrf_token')) {
@@ -152,8 +158,7 @@ function MainApp() {
         } catch {}
       }
 
-      // If refresh cookie failed or was unavailable, restore candidate session from localStorage
-      if (!restoredUser && typeof window !== 'undefined' && window.localStorage) {
+      if (!restoredUser && !enabled && typeof window !== 'undefined' && window.localStorage) {
         const savedUser = window.localStorage.getItem('pluto_user')
         if (savedUser) {
           try {
@@ -163,6 +168,10 @@ function MainApp() {
             }
           } catch {}
         }
+      }
+
+      if (!restoredUser && enabled && typeof window !== 'undefined' && window.localStorage) {
+        try { window.localStorage.removeItem('pluto_user') } catch {}
       }
 
       if (active && restoredUser) {
@@ -628,6 +637,7 @@ function MainApp() {
           {authReady && (routeGuard.view === 'login' || routeGuard.view === 'register' || routeGuard.view === 'verify-otp' || routeGuard.view === 'forgot-password' || routeGuard.view === 'reset-password') && (
             <CandidateAuthPage
               mode={routeGuard.view}
+              demoEnabled={demoCredentialsEnabled}
               onNavigate={navigate}
               onAuthSuccess={(user, authMode) => {
                 setCurrentUser(user)

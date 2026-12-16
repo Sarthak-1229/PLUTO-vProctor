@@ -135,7 +135,7 @@ class AnswerEvaluationService:
             ref_emb = st.encode(reference_answer, normalize_embeddings=True)
             emb_sim = float(np.dot(cand_emb, ref_emb))
         else:
-            # Lightweight cloud fallback: TF-IDF cosine + token overlap against reference answer
+            # Lightweight cloud fallback: TF-IDF cosine + stemmed/fuzzy lexical containment against reference answer
             tfidf_ref_sim = 0.0
             if self.tfidf and reference_answer:
                 rv = self.tfidf.transform(reference_answer)
@@ -143,8 +143,22 @@ class AnswerEvaluationService:
                 tfidf_ref_sim = float(cosine_similarity(rv, cv))
             cand_toks = set(tokenize(candidate_transcript))
             ref_toks = set(tokenize(reference_answer or question))
-            overlap = len(cand_toks & ref_toks) / float(max(1, min(len(cand_toks), len(ref_toks))))
-            emb_sim = min(1.0, max(tfidf_ref_sim, 0.55 * tfidf_ref_sim + 0.45 * overlap))
+            matched_ref = sum(
+                1
+                for r in ref_toks
+                if r in cand_toks
+                or any(
+                    (min(len(c), len(r)) >= 5 and (c[:5] == r[:5] or levenshtein(c, r) <= 2))
+                    for c in cand_toks
+                )
+            )
+            overlap = matched_ref / float(max(1, min(len(cand_toks), len(ref_toks))))
+            dice = (2.0 * matched_ref) / float(max(1, len(cand_toks) + len(ref_toks)))
+            lexical_blend = 0.65 * overlap + 0.35 * dice
+            if matched_ref >= 2 and lexical_blend >= 0.22:
+                emb_sim = min(1.0, max(tfidf_ref_sim, 0.25 * tfidf_ref_sim + 0.75 * (lexical_blend ** 0.50)))
+            else:
+                emb_sim = min(1.0, max(tfidf_ref_sim, 0.55 * tfidf_ref_sim + 0.45 * overlap))
 
         # Off-topic gate: if semantic similarity to reference is very low (< 0.25), score near zero
         if emb_sim < 0.25:

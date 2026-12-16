@@ -141,8 +141,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "X-Request-ID", "X-Requested-With"],
 )
 
 
@@ -204,27 +204,48 @@ async def save_fixture(
 @app.get("/api/health")
 def health_check():
     """System liveness health probe."""
-    return {
+    import os
+    is_hosted_or_prod = (
+        bool(os.environ.get("X_ZOHO_CATALYST_LISTEN_PORT"))
+        or settings.ENVIRONMENT.strip().lower() in {"production", "staging"}
+    )
+    payload = {
         "status": "ok",
         "app_name": settings.APP_NAME,
         "version": settings.APP_VERSION,
         "environment": settings.ENVIRONMENT,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "ollama_endpoint": settings.OLLAMA_BASE_URL,
         "model": settings.LLM_MODEL,
     }
+    if not is_hosted_or_prod:
+        payload["ollama_endpoint"] = settings.OLLAMA_BASE_URL
+    return payload
 
 
 @app.get("/ready")
 @app.get("/api/ready")
-def readiness_check():
+def readiness_check(request: Request):
     """System readiness check verifying database, seed data, and storage availability."""
+    from fastapi import Request as _Req  # noqa: F401
+    from backend.app.db.database import SessionLocal
+    from backend.app.services.authorization import ADMIN_ROLES, _extract_bearer_token, resolve_user_from_token
+
+    is_admin = not settings.AUTH_ENABLED
+    if settings.AUTH_ENABLED:
+        try:
+            token = _extract_bearer_token(request)
+            if token:
+                with SessionLocal() as auth_db:
+                    u = resolve_user_from_token(token, auth_db)
+                    is_admin = u.role in ADMIN_ROLES
+        except Exception:
+            is_admin = False
+
     db_ok = True
     jobs_count = 0
     questions_count = 0
     try:
         from sqlalchemy import text
-        from backend.app.db.database import SessionLocal
         from backend.app.db.models import Job, Question
         db = SessionLocal()
         try:
@@ -241,18 +262,28 @@ def readiness_check():
     catalyst_info = {}
     try:
         from backend.app.services.catalyst_context import get_catalyst_status
-        from backend.app.services.catalyst_cloud_db import get_cloud_db_status
-        from backend.app.services.catalyst_mail import get_mail_metrics
-        from backend.app.services.catalyst_zia import get_zia_metrics
-        from backend.app.db.bootstrap import get_stratus_db_state
+        base_status = get_catalyst_status()
+        if is_admin:
+            from backend.app.services.catalyst_cloud_db import get_cloud_db_status
+            from backend.app.services.catalyst_mail import get_mail_metrics
+            from backend.app.services.catalyst_zia import get_zia_metrics
+            from backend.app.db.bootstrap import get_stratus_db_state
 
-        catalyst_info = {
-            **get_catalyst_status(),
-            "cloud_db": get_cloud_db_status(),
-            "stratus_db": get_stratus_db_state(),
-            "zia_ai": get_zia_metrics(),
-            "mail": get_mail_metrics(),
-        }
+            catalyst_info = {
+                **base_status,
+                "cloud_db": get_cloud_db_status(),
+                "stratus_db": get_stratus_db_state(),
+                "zia_ai": get_zia_metrics(),
+                "mail": get_mail_metrics(),
+            }
+        else:
+            catalyst_info = {
+                "sdk_installed": base_status.get("sdk_installed", False),
+                "appsail_runtime": base_status.get("appsail_runtime", False),
+                "stratus_mode": base_status.get("stratus_mode", "local_only"),
+                "mail_configured": base_status.get("mail_configured", False),
+                "quickml_configured": base_status.get("quickml_configured", False),
+            }
     except Exception:
         catalyst_info = {}
 
@@ -269,11 +300,23 @@ def readiness_check():
 
 @app.get("/api/stratus/test-sync")
 @app.post("/api/stratus/test-sync")
-def test_stratus_sync():
-    """Diagnostic endpoint to verify Zoho Stratus bucket connectivity and force a DB backup."""
+def test_stratus_sync(request: Request):
+    """Admin diagnostic endpoint to verify Zoho Stratus connectivity and force a DB backup."""
+    from backend.app.db.database import SessionLocal
+    from backend.app.services.authorization import ADMIN_ROLES, get_current_user
+    from backend.app.core.errors import AppError
+
+    if settings.AUTH_ENABLED:
+        with SessionLocal() as auth_db:
+            user = get_current_user(request, auth_db)
+            if user.role not in ADMIN_ROLES:
+                raise AppError(status_code=403, code="forbidden_role", message="Administrator privileges required.")
+
     from backend.app.services.storage_service import storage_service
     from backend.app.db.bootstrap import sync_sqlite_to_stratus, get_stratus_db_state
     from backend.app.services.catalyst_context import has_catalyst_headers, get_catalyst_app
+
+    storage_service.reset_stratus_probe()
 
     app_inst = get_catalyst_app(scope="admin")
     probe_content = f"stratus_health_probe_{int(time.time())}".encode("utf-8")

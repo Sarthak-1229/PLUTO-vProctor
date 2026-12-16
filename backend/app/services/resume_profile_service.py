@@ -415,6 +415,9 @@ def delete_resume_completely(
 ) -> None:
     """Hard-delete private stored file, parsed profile, and resume record."""
     res = enforce_resume_ownership(db.query(Resume).filter(Resume.id == resume_id).first(), user)
+    from backend.app.services.storage_service import storage_service
+
+    storage_service.delete_file("resumes", res.storage_key)
     disk_path = _resume_storage_dir() / res.storage_key
     if disk_path.exists():
         disk_path.unlink(missing_ok=True)

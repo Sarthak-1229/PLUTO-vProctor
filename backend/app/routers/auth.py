@@ -68,6 +68,14 @@ class VerifyOtpRequest(BaseModel):
 
 
 def _client_ip(request: Request) -> str:
+    import os
+    if os.environ.get("X_ZOHO_CATALYST_LISTEN_PORT"):
+        fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        if fwd:
+            return fwd
+        real_ip = (request.headers.get("x-real-ip") or "").strip()
+        if real_ip:
+            return real_ip
     return request.client.host if request.client and request.client.host else "unknown"
 
 
@@ -108,10 +116,16 @@ def _require_csrf_match(request: Request) -> None:
 @router.get("/config")
 def get_auth_config():
     """Return runtime v2 feature flags required by the SPA shell."""
+    import os
+    is_local_dev = (
+        not os.environ.get("X_ZOHO_CATALYST_LISTEN_PORT")
+        and settings.ENVIRONMENT.strip().lower() == "development"
+    )
     return {
         "auth_enabled": bool(settings.AUTH_ENABLED),
         "hosted_rooms_enabled": bool(settings.HOSTED_ROOMS_ENABLED),
         "live_media_enabled": bool(settings.LIVE_MEDIA_ENABLED),
+        "demo_credentials_enabled": is_local_dev,
     }
 
 
@@ -160,7 +174,6 @@ def register(payload: RegisterRequest, request: Request, response: Response, db:
         "access_token": result["access_token"],
         "token_type": result["token_type"],
         "expires_in": result["expires_in"],
-        "otp_sent": True,
     }
 
 
@@ -211,7 +224,6 @@ def login_candidate(payload: LoginRequest, request: Request, response: Response,
         "access_token": result["access_token"],
         "token_type": result["token_type"],
         "expires_in": result["expires_in"],
-        "otp_sent": True,
     }
 
 
@@ -260,9 +272,8 @@ def login_admin(payload: LoginRequest, request: Request, response: Response, db:
     return {
         "user": result["user"],
         "access_token": result["access_token"],
-        "token_type": result["token_type"],
+        "token_type": "bearer",
         "expires_in": result["expires_in"],
-        "otp_sent": True,
     }
 
 
@@ -315,7 +326,6 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
         "access_token": result["access_token"],
         "token_type": result["token_type"],
         "expires_in": result["expires_in"],
-        "otp_sent": True,
     }
 
 

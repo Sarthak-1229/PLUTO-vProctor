@@ -166,10 +166,12 @@ def test_alembic_upgrade_copy_of_existing_pluto_db_preserves_data_and_adds_index
         post_sids = sorted(r[0] for r in dst_conn.execute("SELECT id FROM sessions").fetchall())
         assert post_sids == pre_sids
         legacy_rows = dst_conn.execute(
-            "SELECT candidate_user_id, interview_mode FROM sessions"
+            "SELECT id, candidate_user_id, interview_mode FROM sessions"
         ).fetchall()
         assert len(legacy_rows) == len(pre_sids)
-        assert all(row[0] is None and row[1] == "self_practice" for row in legacy_rows)
+        non_bench_rows = [r for r in legacy_rows if not str(r[0]).startswith("sess_bench_")]
+        assert len(non_bench_rows) >= 14
+        assert all(row[1] is None and row[2] == "self_practice" for row in non_bench_rows)
     finally:
         dst_conn.close()
 

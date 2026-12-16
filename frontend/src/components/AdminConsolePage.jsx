@@ -58,6 +58,8 @@ export function AdminConsolePage({ currentUser, onNavigate, onOpenSettings }) {
 
   // Video recording player modal
   const [playingVideoSid, setPlayingVideoSid] = useState(null)
+  const [playingVideoBlobUrl, setPlayingVideoBlobUrl] = useState(null)
+  const [videoLoadError, setVideoLoadError] = useState('')
 
   const loadInitialData = async () => {
     try {
@@ -121,6 +123,53 @@ export function AdminConsolePage({ currentUser, onNavigate, onOpenSettings }) {
       loadInterviews()
     }
   }, [tab])
+
+  useEffect(() => {
+    if (!playingVideoSid) {
+      setPlayingVideoBlobUrl(null)
+      setVideoLoadError('')
+      return undefined
+    }
+    let active = true
+    let objectUrl = null
+    setVideoLoadError('')
+    authFetch(`/api/interview/${playingVideoSid}/video`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error('Unable to load session recording.')
+        return res.blob()
+      })
+      .then((blob) => {
+        if (!active) return
+        objectUrl = URL.createObjectURL(blob)
+        setPlayingVideoBlobUrl(objectUrl)
+      })
+      .catch((err) => {
+        if (active) setVideoLoadError(err.message || 'Unable to load session recording.')
+      })
+    return () => {
+      active = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [playingVideoSid])
+
+  const handleDownloadPdf = async (sid) => {
+    setError('')
+    try {
+      const res = await authFetch(`/api/report/${sid}/pdf`)
+      if (!res.ok) throw new Error('Unable to export PDF report.')
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `PLUTO_vProctor_Report_${sid}.pdf`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch (err) {
+      setError(err.message || 'Failed to download PDF report.')
+    }
+  }
 
   const handleClaim = async (sessionId) => {
     const entry = claimMap[sessionId] || {}
@@ -487,15 +536,14 @@ export function AdminConsolePage({ currentUser, onNavigate, onOpenSettings }) {
                             <FileText className="w-3 h-3" />
                             <span>Report</span>
                           </button>
-                          <a
-                            href={`/api/report/${sess.session_id}/pdf`}
-                            target="_blank"
-                            rel="noreferrer"
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadPdf(sess.session_id)}
                             className="px-2.5 py-1.5 rounded-lg bg-white border-2 border-black text-[11px] font-black uppercase shadow-[1px_1px_0px_0px_#000] hover:bg-gray-100 flex items-center space-x-1"
                           >
                             <Download className="w-3 h-3" />
                             <span>PDF</span>
-                          </a>
+                          </button>
                         </>
                       ) : (
                         <span className="text-[10px] text-gray-400 font-bold px-2">No Report</span>
@@ -977,15 +1025,14 @@ export function AdminConsolePage({ currentUser, onNavigate, onOpenSettings }) {
                               <FileText className="w-3 h-3" />
                               <span>View Dossier</span>
                             </button>
-                            <a
-                              href={`/api/report/${sess.session_id}/pdf`}
-                              target="_blank"
-                              rel="noreferrer"
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadPdf(sess.session_id)}
                               className="px-2.5 py-1 rounded-lg bg-white border border-black text-[11px] font-black uppercase hover:bg-gray-100 flex items-center space-x-1"
                             >
                               <Download className="w-3 h-3" />
                               <span>PDF</span>
-                            </a>
+                            </button>
                           </>
                         )}
 
@@ -1118,13 +1165,19 @@ export function AdminConsolePage({ currentUser, onNavigate, onOpenSettings }) {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="aspect-video bg-black rounded-xl overflow-hidden border border-black">
-              <video
-                controls
-                autoPlay
-                src={`/api/interview/${playingVideoSid}/video`}
-                className="w-full h-full object-contain"
-              />
+            <div className="aspect-video bg-black rounded-xl overflow-hidden border border-black flex items-center justify-center">
+              {videoLoadError ? (
+                <p className="text-xs font-bold text-red-400 px-4 text-center">{videoLoadError}</p>
+              ) : playingVideoBlobUrl ? (
+                <video
+                  controls
+                  autoPlay
+                  src={playingVideoBlobUrl}
+                  className="w-full h-full object-contain"
+                />
+              ) : (
+                <p className="text-xs font-bold text-gray-300">Loading authenticated video stream...</p>
+              )}
             </div>
           </div>
         </div>
