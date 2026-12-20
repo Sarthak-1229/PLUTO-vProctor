@@ -337,30 +337,33 @@ npm --prefix frontend run build
 ```text
 D:\_TY\MDM\PLUTO-vProctor\
 ├── backend/
-│   ├── .venv/                      # Pinned Python 3.12 virtual environment
+│   ├── alembic/                    # Schema migrations (revisions 0001 -> 0003)
 │   ├── app/
 │   │   ├── config.py               # Central settings, thresholds, and paths
-│   │   ├── main.py                 # FastAPI application, middleware, lifecycle
+│   │   ├── main.py                 # FastAPI application, middleware, SPA serving
 │   │   ├── pluto.db                # Primary SQLite database
-│   │   ├── db/                     # 22 SQLAlchemy models & database factory
-│   │   ├── routers/                # 14 modular REST & WebSocket route handlers
-│   │   └── services/               # Multimodal pipelines, FSM, and AI services
-│   ├── requirements.txt            # Python dependencies
-│   └── tests/                      # 199 backend integration and algorithmic tests
+│   │   ├── algorithms/             # 17 hand-implemented algorithms
+│   │   ├── db/                     # 22 SQLAlchemy models, bootstrap & sync
+│   │   ├── pipelines/              # Video gaze, audio ASR & disfluency DSP pipelines
+│   │   ├── routers/                # 15 modular REST & WebSocket route handlers
+│   │   └── services/               # Screening, question, eval, scoring & Catalyst services
+│   ├── scripts/                    # Fixture generation & diagnostic verification tools
+│   ├── requirements.txt            # Full local dependencies
+│   ├── requirements-hosted.txt     # Lightweight dependency profile for AppSail
+│   └── tests/                      # Backend pytest suite
 ├── frontend/
 │   ├── src/
 │   │   ├── App.jsx                 # Client SPA route coordinator & state machine
-│   │   ├── components/             # React UI components (Neo-brutalist theme)
-│   │   └── utils/                  # AuthClient, InterviewFSM, questionSetUtils
+│   │   ├── components/             # 22 React UI components (Neo-brutalist theme)
+│   │   └── utils/                  # AuthClient, InterviewFSM, liveGazeDetector
 │   ├── tests/                      # Node.js frontend unit tests
-│   ├── package.json                # Frontend npm configuration
-│   └── vite.config.js              # Vite bundler configuration
-├── storage/
-│   ├── recordings/                 # Uploaded candidate WebM session videos
-│   ├── resumes/                    # Stored PDF, DOCX, TXT candidate resumes
-│   └── audio/                      # Temporary extracted WAV audio files
-├── datasets/                       # Question catalog dataset (1,799 questions)
-├── docs/                           # Comprehensive technical and user documentation
+│   └── package.json                # Frontend npm configuration
+├── datasets/                       # Question catalog dataset (data/ & data1/)
+├── deploy/                         # Catalyst redirect SPA, staging TURN & Zoho templates
+├── docs/                           # Organized manuals, specs, benchmarks & deployment docs
+├── scripts/                        # Ingestion, model training, evals & deployment tooling
+├── storage/                        # Recordings, uploaded resumes, temp audio
+├── catalyst.json                   # Zoho Catalyst AppSail + client configuration
 └── run_dev.bat                     # Windows one-click development startup script
 ```
 
@@ -368,24 +371,18 @@ D:\_TY\MDM\PLUTO-vProctor\
 
 ## 17. Documentation Index
 
-Detailed documentation is available in the [`docs/`](file:///D:/_TY/MDM/PLUTO-vProctor/docs/) directory:
+Detailed documentation is organized inside [`docs/`](file:///D:/_TY/MDM/PLUTO-vProctor/docs/):
 
-- **[Master Completion Tracker (`docs/MASTER_COMPLETION_TRACKER.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/MASTER_COMPLETION_TRACKER.md):** Complete phase-by-phase tracker covering Phases 0–9, Batches 1–5, and Zoho Cloud Staging.
-- **[Final Product Audit (`docs/FINAL_PRODUCT_AUDIT.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/FINAL_PRODUCT_AUDIT.md):** Formal release candidate verification certifying all 62 original product requirements.
-- **[Final Test Execution Report (`docs/FINAL_TEST_REPORT.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/FINAL_TEST_REPORT.md):** Automated test suite results: 198 pytest tests, 21 vitest tests, 0 lint errors, and 6 ML benchmark evaluations.
-- **[Security Verification Report (`docs/SECURITY_VERIFICATION_REPORT.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/SECURITY_VERIFICATION_REPORT.md):** Threat modeling, Argon2id dummy verify, CSRF double-submit, GDPR erasure, and 0 hardcoded secrets.
-- **[Deployment Execution Report (`docs/DEPLOYMENT_EXECUTION_REPORT.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/DEPLOYMENT_EXECUTION_REPORT.md):** Staging deployment configuration, Zoho Catalyst package, and one-click dispatch launchers.
-- **[Post-Deployment Acceptance Report (`docs/POST_DEPLOYMENT_ACCEPTANCE_REPORT.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/POST_DEPLOYMENT_ACCEPTANCE_REPORT.md):** 15-point acceptance criteria matrix certifying end-to-end user journeys.
-- **[Zoho Catalyst Deployment Guide (`deploy/zoho/README.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/deploy/zoho/README.md):** Deployment runbook for Zoho Catalyst AppSail and Web Client Hosting.
-- **[Documentation Index (`docs/INDEX.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/INDEX.md):** Complete master index of all project manuals, reports, and technical specifications.
-- **[Candidate User Manual (`docs/CANDIDATE_USER_MANUAL.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/CANDIDATE_USER_MANUAL.md):** Comprehensive candidate guide covering registration, resumes, recommendations, self-practice, hosted rooms, scoring dossiers, and privacy.
-- **[Administrator User Manual (`docs/ADMIN_USER_MANUAL.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/ADMIN_USER_MANUAL.md):** Recruiter guide covering admin login, candidate governance, super-admin safeguards, question sets, room scheduling, and live controls.
-- **[Troubleshooting Guide (`docs/TROUBLESHOOTING.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/TROUBLESHOOTING.md):** Diagnostic procedures organized into 6 operational categories with safe resolutions.
-- **[Local Operator Runbook (`docs/LOCAL_OPERATOR_RUNBOOK.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/LOCAL_OPERATOR_RUNBOOK.md):** Operational guide for local Windows execution, health checks, backups, disaster recovery, and shutdown.
-- **[System Architecture (`docs/ARCHITECTURE.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/ARCHITECTURE.md):** Complete architectural specification with Mermaid flowcharts for all subsystems.
-- **[API Reference (`docs/API.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/API.md):** Full specification of all 60+ REST routes and WebRTC WebSocket signaling messages.
-- **[Database Schema (`docs/DATABASE_SCHEMA.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/DATABASE_SCHEMA.md):** Complete 22-table reference with column definitions, constraints, and Mermaid ER diagram.
+- **[Master Documentation Index (`docs/INDEX.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/INDEX.md):** Directory overview and complete navigation across all active docs.
+- **[Candidate User Manual (`docs/manuals/CANDIDATE_USER_MANUAL.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/manuals/CANDIDATE_USER_MANUAL.md):** Candidate guide covering registration, resumes, recommendations, self-practice, hosted rooms, scoring dossiers, and privacy.
+- **[Administrator User Manual (`docs/manuals/ADMIN_USER_MANUAL.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/manuals/ADMIN_USER_MANUAL.md):** Recruiter guide covering admin login, candidate governance, question sets, room scheduling, and live controls.
+- **[Local Operator Runbook (`docs/manuals/LOCAL_OPERATOR_RUNBOOK.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/manuals/LOCAL_OPERATOR_RUNBOOK.md):** Operational guide for local execution, health checks, backups, and shutdown.
+- **[Troubleshooting Guide (`docs/manuals/TROUBLESHOOTING.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/manuals/TROUBLESHOOTING.md):** Diagnostic procedures organized across 6 operational categories.
+- **[System Architecture (`docs/ARCHITECTURE.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/ARCHITECTURE.md):** Complete architectural specification for all subsystems.
+- **[API Reference (`docs/API.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/API.md):** Full specification of REST routes and WebRTC WebSocket signaling messages.
+- **[Database Schema (`docs/DATABASE_SCHEMA.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/DATABASE_SCHEMA.md):** Complete 22-table reference with constraints and ER diagram.
 - **[Security Architecture (`docs/SECURITY.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/SECURITY.md):** 14-domain security specification covering Argon2id, tokens, CSRF, RBAC, IDOR, and audit trails.
+- **[Zoho Catalyst Deployment Guide (`docs/deployment/ZOHO_DEPLOYMENT_GUIDE.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/deployment/ZOHO_DEPLOYMENT_GUIDE.md):** Deployment runbook for Zoho Catalyst AppSail and Web Client Hosting.
 
 ---
 

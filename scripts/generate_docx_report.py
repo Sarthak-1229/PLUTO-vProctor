@@ -746,6 +746,7 @@ def create_report(output_path):
     print(f"Successfully generated DOCX report at: {output_path}")
 
 if __name__ == "__main__":
-    out_dir = r"D:\_TY\MDM\PLUTO-vProctor"
+    out_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "reports")
+    os.makedirs(out_dir, exist_ok=True)
     target_file = os.path.join(out_dir, "PLUTO_vProctor_Mini_Project_Report.docx")
     create_report(target_file)
