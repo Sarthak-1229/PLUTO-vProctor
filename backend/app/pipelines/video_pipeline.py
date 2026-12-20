@@ -331,12 +331,14 @@ class VideoAnalysisPipeline:
             else 0.0
         )
 
+        missing_duration = sum(max(0.0, end - start) for start, end in merged_missing)
+
         return {
             "duration_sec": final_time,
             "analyzed_frames": analyzed_frames,
             "sample_rate_fps": round(analyzed_frames / max(1.0, final_time), 1),
             "metrics": {
-                "face_detected": analyzed_frames > 0 and len(merged_missing) < (analyzed_frames * 0.8),
+                "face_detected": analyzed_frames > 0 and missing_duration < (max(final_time, 1.0) * 0.8),
                 "eye_contact_percentage": eye_contact_pct,
                 "average_attention_score": avg_attention,
                 "look_away_count": len(look_away_events),

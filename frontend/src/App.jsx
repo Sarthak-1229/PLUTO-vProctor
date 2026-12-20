@@ -90,6 +90,7 @@ function MainApp() {
   const [processingStatus, setProcessingStatus] = useState({ stage: 'Starting...', video_pct: 0, audio_pct: 0 })
   const [reportData, setReportData] = useState(null)
   const [loadingScreening, setLoadingScreening] = useState(false)
+  const [screeningError, setScreeningError] = useState('')
 
   // Reset session to start over
   const handleResetSession = () => {
@@ -345,8 +346,8 @@ function MainApp() {
   const handleSubmitScreening = async () => {
     if (!selectedJob || !resumeFile) return
     setLoadingScreening(true)
+    setScreeningError('')
     const formData = new FormData()
-    formData.append('resume', resumeFile)
     formData.append('file', resumeFile)
     formData.append('job_id', selectedJob.id)
     if (candidateName) formData.append('candidate_name', candidateName)
@@ -364,8 +365,15 @@ function MainApp() {
         })
       }
       if (!res.ok) {
-        const errDetail = await res.text()
-        throw new Error(errDetail || 'Screening request rejected by server')
+        let message = 'Screening request rejected by server.'
+        try {
+          const errJson = await res.json()
+          message = errJson?.error?.message || errJson?.detail || message
+        } catch {
+          const errText = await res.text().catch(() => '')
+          if (errText) message = errText
+        }
+        throw new Error(message)
       }
       const data = await res.json()
       setScreeningResult(data)
@@ -373,7 +381,7 @@ function MainApp() {
       setCurrentStep('screening')
     } catch (e) {
       console.error('Screening submission error:', e)
-      alert(`Failed to screen resume: ${e.message || 'Please ensure the backend is running.'}`)
+      setScreeningError(e.message || 'Unable to process resume file. Please upload a valid PDF, DOCX, or TXT resume.')
     } finally {
       setLoadingScreening(false)
     }
@@ -753,11 +761,15 @@ function MainApp() {
                   selectedJob={selectedJob}
                   onSelectJob={setSelectedJob}
                   resumeFile={resumeFile}
-                  onResumeChange={setResumeFile}
+                  onResumeChange={(f) => {
+                    setResumeFile(f)
+                    setScreeningError('')
+                  }}
                   candidateName={candidateName}
                   onCandidateNameChange={setCandidateName}
                   onSubmitScreening={handleSubmitScreening}
                   loading={loadingScreening}
+                  error={screeningError}
                 />
               )}
 

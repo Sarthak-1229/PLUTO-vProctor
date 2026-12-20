@@ -10,6 +10,7 @@ import {
   ArrowRight,
   User,
   Zap,
+  AlertTriangle,
 } from 'lucide-react'
 import { DEFAULT_JOBS } from '../utils/defaultJobs'
 
@@ -23,6 +24,7 @@ export function RoleSelectStep({
   onCandidateNameChange,
   onSubmitScreening,
   loading,
+  error = '',
 }) {
   const [searchQuery, setSearchQuery] = useState('')
   const [isDragging, setIsDragging] = useState(false)
@@ -243,6 +245,14 @@ export function RoleSelectStep({
               </div>
             )}
           </div>
+
+          {/* Validation / Screening Error Banner */}
+          {error && (
+            <div className="p-3 bg-[#FEE2E2] border-2 border-black rounded-xl text-xs font-bold text-red-950 flex items-start space-x-2 shadow-[2px_2px_0px_0px_#000]">
+              <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5 stroke-[2.5]" />
+              <span>{error}</span>
+            </div>
+          )}
 
           {/* Submit Button */}
           <button

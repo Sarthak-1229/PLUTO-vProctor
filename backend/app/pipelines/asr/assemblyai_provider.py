@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from backend.app.config import settings
 from backend.app.pipelines.asr import (
     ASRProvider, Segment, TranscriptionResult, Word, WordSource,
 )
@@ -22,7 +23,7 @@ class AssemblyAIASRProvider(ASRProvider):
     """Hosted ASR provider using AssemblyAI API."""
 
     def __init__(self, api_key: Optional[str] = None):
-        self.api_key = api_key or os.environ.get("ASSEMBLYAI_API_KEY", "")
+        self.api_key = (api_key or settings.ASSEMBLYAI_API_KEY or os.environ.get("ASSEMBLYAI_API_KEY", "")).strip()
         self.base_url = "https://api.assemblyai.com/v2"
 
     @property
@@ -102,6 +103,8 @@ class AssemblyAIASRProvider(ASRProvider):
         for w in raw_words:
             raw_text = w.get("text", "")
             clean_text = re.sub(r"[^\w']", "", raw_text.strip().lower())
+            if not clean_text:
+                continue
             start_sec = round(float(w.get("start", 0)) / 1000.0, 3)
             end_sec = round(float(w.get("end", 0)) / 1000.0, 3)
             conf = round(float(w.get("confidence", 1.0)), 3)

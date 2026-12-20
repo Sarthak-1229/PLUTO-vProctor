@@ -191,10 +191,18 @@ class AnalysisService:
                 audio_task = loop.run_in_executor(_executor, _run_audio)
                 video_res, audio_res = await asyncio.gather(video_task, audio_task)
 
-            # Save combined events to SQLite database
+            # Save combined events to SQLite database while preserving client-side integrity events
+            _CLIENT_INTEGRITY_TYPES = {"TAB_BLUR", "WINDOW_BLUR", "MULTIPLE_FACES_DETECTED"}
             combined_events = video_res.get("events", []) + audio_res.get("events", [])
             if combined_events:
-                db.query(ProctoringEvent).filter(ProctoringEvent.session_id == session_id).delete()
+                (
+                    db.query(ProctoringEvent)
+                    .filter(
+                        ProctoringEvent.session_id == session_id,
+                        ~ProctoringEvent.type.in_(_CLIENT_INTEGRITY_TYPES),
+                    )
+                    .delete(synchronize_session=False)
+                )
                 for ev in combined_events:
                     event_row = ProctoringEvent(
                         session_id=session_id,
@@ -244,8 +252,10 @@ class AnalysisService:
             num_q = len(session_questions)
 
             if num_q > 0 and (whisper_transcript or whisper_words):
-                words_per_q = max(1, len(whisper_words) // num_q) if whisper_words else 0
-                for idx, sq in enumerate(session_questions):
+                missing_transcript_count = sum(
+                    1 for s_q in session_questions if not s_q.transcript or len(s_q.transcript.strip().split()) < 3
+                )
+                for sq in session_questions:
                     if sq.start_time_sec is not None and sq.end_time_sec is not None and whisper_words:
                         cand_words = [
                             w for w in whisper_words
@@ -254,11 +264,8 @@ class AnalysisService:
                         cand_text = " ".join(w.get("raw_word", w["word"]) for w in cand_words).strip()
                         if cand_text:
                             sq.transcript = cand_text
-                    elif not sq.transcript or len(sq.transcript.strip().split()) < 3:
-                        if whisper_words and len(whisper_words) >= num_q:
-                            chunk_words = whisper_words[idx * words_per_q : (idx + 1) * words_per_q]
-                            sq.transcript = " ".join(w.get("raw_word", w["word"]) for w in chunk_words).strip()
-                        elif whisper_transcript and len(whisper_transcript.split()) >= 3:
+                    elif (not sq.transcript or len(sq.transcript.strip().split()) < 3) and (num_q == 1 or missing_transcript_count == 1):
+                        if whisper_transcript and len(whisper_transcript.split()) >= 3:
                             sq.transcript = whisper_transcript
 
                     # Always grade with the authoritative transcript
@@ -267,24 +274,9 @@ class AnalysisService:
                     ref_ans = q_rel.answer if q_rel else ""
                     exp_kw = q_rel.expected_keywords if q_rel else []
 
-                    warmup_words = len((sq.transcript or "").strip().split())
                     if sq.is_warmup:
-                        has_warmup = warmup_words >= 4
-                        sq.answer_score = {
-                            "overall_answer_score": 90.0 if has_warmup else 0.0,
-                            "algorithmic_score": 90.0 if has_warmup else 0.0,
-                            "llm_score": 90.0 if has_warmup else 0.0,
-                            "feedback": "Warmup self-introduction provided." if has_warmup else "No verbal introduction recorded (skipped).",
-                            "reference_answer": "Candidate professional introduction and background.",
-                            "matched_keywords": ["intro", "experience"] if has_warmup else [],
-                            "missed_keywords": [] if has_warmup else ["introduction", "background"],
-                            "rubric_breakdown": {
-                                "technical_accuracy": 90.0 if has_warmup else 0.0,
-                                "technical_depth": 90.0 if has_warmup else 0.0,
-                                "clarity": 90.0 if has_warmup else 0.0,
-                                "relevance": 90.0 if has_warmup else 0.0,
-                            },
-                        }
+                        from backend.app.services.report_service import score_warmup_intro
+                        sq.answer_score = score_warmup_intro(sq.transcript or "")
                     else:
                         sq.answer_score = await answer_eval_service.evaluate_answer(
                             question=q_text,
@@ -318,15 +310,15 @@ class AnalysisService:
         except Exception as e:
             print(f"Error in run_analysis for {session_id}: {e}")
             _analysis_status[session_id] = {
-                "status": "COMPLETED",
-                "video_progress": 1.0,
-                "audio_progress": 1.0,
+                "status": "FAILED",
+                "video_progress": 0.0,
+                "audio_progress": 0.0,
                 "error": str(e),
             }
             if session:
-                session.interview_status = "ANALYZED"
+                session.interview_status = "FAILED"
                 db.commit()
-            return {"status": "COMPLETED", "error": str(e)}
+            return {"status": "FAILED", "error": str(e)}
         finally:
             db.close()
 

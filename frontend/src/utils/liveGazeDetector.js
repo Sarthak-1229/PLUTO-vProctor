@@ -207,6 +207,32 @@ export class LiveGazeDetector {
     this.calibration = { ...this.calibration, ...calib, is_calibrated: true }
   }
 
+  calibrateNeutralPose(samples = null) {
+    const valid = Array.isArray(samples) && samples.length > 0
+      ? samples
+      : (this.lastRawPose ? [this.lastRawPose] : [])
+    if (valid.length === 0) {
+      return { ...this.calibration, is_calibrated: false, samples_count: 0 }
+    }
+    const avg = (key, fallback) => {
+      const vals = valid.map((s) => Number(s?.[key])).filter((n) => Number.isFinite(n))
+      return vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : fallback
+    }
+    const nextCal = {
+      baseline_yaw: Math.round(avg('yaw', 0.0) * 100) / 100,
+      baseline_pitch: Math.round(avg('pitch', 0.0) * 100) / 100,
+      baseline_roll: Math.round(avg('roll', 0.0) * 100) / 100,
+      baseline_iris_h: Math.round(avg('iris_h', 0.0) * 10000) / 10000,
+      baseline_iris_v: Math.round(avg('iris_v', 0.0) * 10000) / 10000,
+      baseline_nose_y: Math.round(avg('nose_y', 0.5) * 10000) / 10000,
+      baseline_interocular: Math.round(avg('interocular', 0.15) * 10000) / 10000,
+      is_calibrated: true,
+      samples_count: valid.length,
+    }
+    this.calibration = nextCal
+    return nextCal
+  }
+
   processVideoFrame(videoElement, timestampMs = performance.now()) {
     if (!this.isReady || !this.landmarker || !videoElement || videoElement.readyState < 2) {
       return null
@@ -352,6 +378,20 @@ export class LiveGazeDetector {
     const irisPen = Math.min(40, (Math.abs(netIrisH) / maxIrisH) * 20)
     const attentionScore = Math.max(0, Math.round(100 - (yawPen + pitchPen + irisPen)))
 
+    const interocular = Math.hypot(lm[263].x - lm[33].x, lm[263].y - lm[33].y)
+    const rawPose = {
+      yaw: filtYaw,
+      pitch: filtPitch,
+      roll: filtRoll,
+      iris_h: filtIrisH,
+      iris_v: filtIrisV,
+      nose_y: lm[NOSE_TIP].y,
+      interocular,
+    }
+    if (faceCount === 1) {
+      this.lastRawPose = rawPose
+    }
+
     return {
       faceDetected: true,
       multipleFaces: faceCount > 1,
@@ -367,7 +407,8 @@ export class LiveGazeDetector {
       netIrisV: Math.round(netIrisV * 1000) / 1000,
       fps: this.fps,
       faceCenter: { x: lm[NOSE_TIP].x, y: lm[NOSE_TIP].y },
-      interocular: Math.hypot(lm[263].x - lm[33].x, lm[263].y - lm[33].y),
+      interocular,
+      rawPose,
     }
   }
 
@@ -398,6 +439,7 @@ export class LiveGazeDetector {
             fps: stats.fps,
             netYaw: stats.netYaw,
             netPitch: stats.netPitch,
+            rawPose: stats.rawPose || null,
           })
         }
       }

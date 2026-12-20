@@ -16,12 +16,7 @@ from backend.app.config import settings
 from backend.app.pipelines.asr import (
     ASRProvider, Segment, TranscriptionResult, Word, WordSource,
 )
-
-# Default filler-rich prompt that biases Whisper to preserve disfluencies
-_DEFAULT_FILLER_PROMPT = (
-    "Umm, uh, ahh, like, you know, so, basically, I mean... "
-    "Hmm, let me think about that. Er, well..."
-)
+from backend.app.pipelines.asr.groq_whisper_provider import is_whisper_hallucination
 
 
 class FasterWhisperASRProvider(ASRProvider):
@@ -64,20 +59,26 @@ class FasterWhisperASRProvider(ASRProvider):
 
         duration_sec = len(samples) / float(sr)
 
-        # Build prompt with keywords if available
-        prompt = initial_prompt or _DEFAULT_FILLER_PROMPT
+        # Build prompt ONLY from explicit caller prompt or technical domain keywords
+        # (avoids hallucinating fake filler words during quiet pauses).
+        prompt_parts: List[str] = []
+        if initial_prompt and initial_prompt.strip():
+            prompt_parts.append(initial_prompt.strip())
         if keywords:
-            kw_str = ", ".join(keywords[:20])
-            prompt = f"{prompt} Technical terms: {kw_str}."
+            clean_kw = [str(k).strip() for k in keywords[:25] if str(k).strip()]
+            if clean_kw:
+                prompt_parts.append("Technical interview terms: " + ", ".join(clean_kw) + ".")
+        prompt = " ".join(prompt_parts) if prompt_parts else None
 
         model = self._get_model()
 
-        # Transcribe with settings tuned for filler preservation
+        # Transcribe with VAD gating to suppress silence hallucinations while keeping natural speech
         raw_segments, info = model.transcribe(
             samples,
             language=language,
             word_timestamps=True,
-            vad_filter=False,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 400, "speech_pad_ms": 200},
             condition_on_previous_text=False,
             initial_prompt=prompt,
             beam_size=settings.WHISPER_BEAM_SIZE,
@@ -89,10 +90,10 @@ class FasterWhisperASRProvider(ASRProvider):
         all_words: List[Word] = []
         full_text_parts: List[str] = []
 
-        # Compute frame-level energy for hallucination suppression
-        frame_energies = self._compute_frame_energies(samples, sr)
-
         for seg in raw_segments:
+            seg_text = seg.text.strip()
+            if is_whisper_hallucination(seg_text):
+                continue
             # Suppress hallucinated segments on silence
             if seg.no_speech_prob > 0.6:
                 seg_start_sample = int(seg.start * sr)
@@ -106,6 +107,8 @@ class FasterWhisperASRProvider(ASRProvider):
             if seg.words:
                 for w in seg.words:
                     clean_text = re.sub(r"[^\w']", "", w.word.strip().lower())
+                    if not clean_text:
+                        continue
                     word = Word(
                         text=clean_text,
                         start=round(w.start, 3),
@@ -117,7 +120,7 @@ class FasterWhisperASRProvider(ASRProvider):
                     all_words.append(word)
 
             segment = Segment(
-                text=seg.text.strip(),
+                text=seg_text,
                 start=round(seg.start, 3),
                 end=round(seg.end, 3),
                 words=seg_words,
@@ -126,7 +129,7 @@ class FasterWhisperASRProvider(ASRProvider):
                 language=language,
             )
             segments.append(segment)
-            full_text_parts.append(seg.text.strip())
+            full_text_parts.append(seg_text)
 
         return TranscriptionResult(
             segments=segments,

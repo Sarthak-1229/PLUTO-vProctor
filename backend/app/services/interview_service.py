@@ -155,10 +155,18 @@ class InterviewService:
             [f"- Related Q: {nn['question']}\n  Expected: {nn['answer']}" for nn in nearest_neighbors]
         )
 
-        # Check missed keywords from current question to target specific candidate skill gaps
+        # Check missed keywords from current question (supporting multi-word phrases like "data cleaning")
         exp_kw = curr_q.get("expected_keywords") or []
+        cand_lower = transcript.lower()
         cand_tokens = set(w.strip(".,!?:;\"'()").lower() for w in transcript.split())
-        missed = [kw for kw in exp_kw if kw.lower() not in cand_tokens]
+        missed = [
+            kw for kw in exp_kw
+            if (
+                kw.lower().strip() not in cand_lower
+                if " " in kw.strip()
+                else kw.lower().strip() not in cand_tokens
+            )
+        ]
         gap_context = (
             f"Candidate missed these core concepts: {', '.join(missed[:3])}."
             if missed

@@ -411,7 +411,9 @@ export function AdminConsolePage({ currentUser, onNavigate, onOpenSettings }) {
               <div className="p-4 bg-[#E0E7FF] border-2 border-black rounded-2xl shadow-[3px_3px_0px_0px_#000] space-y-1">
                 <span className="text-[10px] font-black uppercase text-gray-700">Average Score</span>
                 <p className="text-2xl font-black text-black font-mono">
-                  {overview?.interviews?.average_overall_score ? `${overview.interviews.average_overall_score}%` : 'N/A'}
+                  {overview?.interviews?.average_overall_score !== null && overview?.interviews?.average_overall_score !== undefined
+                    ? `${overview.interviews.average_overall_score}%`
+                    : 'N/A'}
                 </p>
               </div>
               <div className="p-4 bg-[#FCE7F3] border-2 border-black rounded-2xl shadow-[3px_3px_0px_0px_#000] space-y-1">
@@ -827,13 +829,17 @@ export function AdminConsolePage({ currentUser, onNavigate, onOpenSettings }) {
                   <div className="p-2.5 bg-[#F4F0EA] border border-black rounded-xl text-center">
                     <span className="text-[10px] font-bold text-gray-600 uppercase block">Avg Score</span>
                     <span className="text-base font-black font-mono">
-                      {userDetailsData.stats?.average_score ? `${userDetailsData.stats.average_score}%` : 'N/A'}
+                      {userDetailsData.stats?.average_score !== null && userDetailsData.stats?.average_score !== undefined
+                        ? `${userDetailsData.stats.average_score}%`
+                        : 'N/A'}
                     </span>
                   </div>
                   <div className="p-2.5 bg-[#FFE600] border border-black rounded-xl text-center">
                     <span className="text-[10px] font-bold text-black uppercase block">Best Score</span>
                     <span className="text-base font-black font-mono">
-                      {userDetailsData.stats?.highest_score ? `${userDetailsData.stats.highest_score}%` : 'N/A'}
+                      {userDetailsData.stats?.highest_score !== null && userDetailsData.stats?.highest_score !== undefined
+                        ? `${userDetailsData.stats.highest_score}%`
+                        : 'N/A'}
                     </span>
                   </div>
                 </div>

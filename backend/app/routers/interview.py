@@ -194,23 +194,8 @@ async def submit_question_answer(
     exp_kw = q_rel.expected_keywords if q_rel else []
 
     if sq.is_warmup:
-        has_intro = len(clean_transcript.split()) >= 4
-        eval_result = {
-            "overall_answer_score": 90.0 if has_intro else 0.0,
-            "algorithmic_score": 90.0 if has_intro else 0.0,
-            "llm_score": 90.0 if has_intro else 0.0,
-            "feedback": "Self-introduction recorded." if has_intro else "No self-introduction provided (skipped).",
-            "reference_answer": "Candidate professional background and qualifications.",
-            "matched_keywords": ["intro", "experience"] if has_intro else [],
-            "missed_keywords": [] if has_intro else ["introduction", "background"],
-            "embedding_similarity": 0.85 if has_intro else 0.0,
-            "rubric_breakdown": {
-                "technical_accuracy": 90.0 if has_intro else 0.0,
-                "technical_depth": 90.0 if has_intro else 0.0,
-                "clarity": 90.0 if has_intro else 0.0,
-                "relevance": 90.0 if has_intro else 0.0,
-            },
-        }
+        from backend.app.services.report_service import score_warmup_intro
+        eval_result = score_warmup_intro(clean_transcript)
     else:
         from backend.app.services.answer_eval_service import answer_eval_service
         eval_result = await answer_eval_service.evaluate_answer(

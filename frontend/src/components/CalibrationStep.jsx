@@ -19,6 +19,8 @@ export function CalibrationStep({
   const [calibrating, setCalibrating] = useState(false)
   const [calibrationSuccess, setCalibrationSuccess] = useState(false)
   const samplesRef = useRef([])
+  const intervalRef = useRef(null)
+  const prevGazeCbRef = useRef(null)
 
   useEffect(() => {
     if (videoRef.current && stream) {
@@ -26,15 +28,36 @@ export function CalibrationStep({
     }
   }, [stream])
 
+  useEffect(() => {
+    return () => {
+      if (intervalRef.current) clearInterval(intervalRef.current)
+      if (liveDetector && prevGazeCbRef.current !== null) {
+        liveDetector.onGazeUpdate = prevGazeCbRef.current
+        prevGazeCbRef.current = null
+      }
+    }
+  }, [liveDetector])
+
   const startCalibration = () => {
     setCalibrating(true)
     setCountdown(4)
     samplesRef.current = []
 
-    const interval = setInterval(() => {
+    if (liveDetector) {
+      prevGazeCbRef.current = liveDetector.onGazeUpdate || null
+      liveDetector.onGazeUpdate = (stats) => {
+        if (stats?.faceDetected && stats?.faceCount === 1 && stats?.rawPose) {
+          samplesRef.current.push(stats.rawPose)
+        }
+      }
+    }
+
+    if (intervalRef.current) clearInterval(intervalRef.current)
+    intervalRef.current = setInterval(() => {
       setCountdown((prev) => {
         if (prev <= 1) {
-          clearInterval(interval)
+          clearInterval(intervalRef.current)
+          intervalRef.current = null
           finishCalibration()
           return 0
         }
@@ -45,6 +68,11 @@ export function CalibrationStep({
 
   const finishCalibration = () => {
     setCalibrating(false)
+    if (liveDetector && prevGazeCbRef.current !== null) {
+      liveDetector.onGazeUpdate = prevGazeCbRef.current
+      prevGazeCbRef.current = null
+    }
+
     let baselineData = {
       baseline_yaw: 0.0,
       baseline_pitch: 0.0,
@@ -53,15 +81,14 @@ export function CalibrationStep({
       baseline_iris_v: 0.0,
       baseline_nose_y: 0.5,
       baseline_interocular: 0.15,
-      is_calibrated: true,
+      is_calibrated: false,
+      samples_count: 0,
     }
 
-    if (liveDetector && liveDetector.currentBaseline) {
-      baselineData = { ...liveDetector.currentBaseline, is_calibrated: true }
-    } else if (liveDetector && typeof liveDetector.calibrateNeutralPose === 'function') {
+    if (liveDetector && typeof liveDetector.calibrateNeutralPose === 'function') {
       try {
-        const cal = liveDetector.calibrateNeutralPose()
-        if (cal) baselineData = { ...cal, is_calibrated: true }
+        const cal = liveDetector.calibrateNeutralPose(samplesRef.current)
+        if (cal) baselineData = cal
       } catch (e) {
         console.warn('Detector calibration failed:', e)
       }

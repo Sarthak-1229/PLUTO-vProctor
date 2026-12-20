@@ -71,8 +71,9 @@ export async function refreshAccessToken() {
 
 export async function authFetch(url, options = {}) {
   const headers = new Headers(options.headers || {})
-  if (_accessToken && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${_accessToken}`)
+  const token = getAccessToken()
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`)
   }
 
   let res = await fetch(url, {

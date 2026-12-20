@@ -161,13 +161,24 @@ class Settings(BaseSettings):
     EMBEDDING_DEVICE: str = "cpu"
 
     # Speech-to-Text Settings (ASR)
-    ASR_PROVIDER: str = "auto"  # "auto", "faster_whisper", "deepgram", "assemblyai"
+    ASR_PROVIDER: str = "auto"  # "auto", "deepgram", "groq", "zoho_quickml", "assemblyai", "faster_whisper"
+    GROQ_API_KEY: str = ""
+    GROQ_WHISPER_MODEL: str = "whisper-large-v3-turbo"
     DEEPGRAM_API_KEY: str = ""
     ASSEMBLYAI_API_KEY: str = ""
-    WHISPER_MODEL_SIZE: str = "base.en"  # Fast, highly accurate on CPU; fallback "base"
+    # Zoho QuickML Zia Speech-to-Text (uses QML_ prefix to avoid Catalyst reserved ZOHO_/CATALYST_ env prefixes)
+    QML_PROJECT_ID: str = "73453000000046001" if _IN_CATALYST_APPSAIL else ""
+    QML_ORG_ID: str = "60088200944" if _IN_CATALYST_APPSAIL else ""
+    QML_STT_BASE_URL: str = "https://api.catalyst.zoho.in"
+    QML_STT_ACCESS_TOKEN: str = ""
+    QML_OAUTH_REFRESH_TOKEN: str = ""
+    QML_OAUTH_CLIENT_ID: str = ""
+    QML_OAUTH_CLIENT_SECRET: str = ""
+    QML_ACCOUNTS_URL: str = "https://accounts.zoho.in"
+    WHISPER_MODEL_SIZE: str = "base.en"  # Optional "small.en" for higher technical accuracy
     WHISPER_DEVICE: str = "cpu"        # "cuda" or "cpu"; default CPU while LLM is loaded
     WHISPER_COMPUTE_TYPE: str = "int8"
-    WHISPER_BEAM_SIZE: int = 1         # Greedy decoding for fast real-time transcription
+    WHISPER_BEAM_SIZE: int = 2         # Beam size 2 improves accuracy with minimal CPU cost
 
     # Proctoring Video Thresholds (MediaPipe Face Mesh / Pose)
     MIN_FACE_DETECTION_CONFIDENCE: float = 0.5

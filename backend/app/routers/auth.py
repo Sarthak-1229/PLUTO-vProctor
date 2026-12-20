@@ -129,6 +129,37 @@ def get_auth_config():
     }
 
 
+def _persist_auth_user_cloud(db: Session, user_payload: dict) -> None:
+    """Persist user record to Catalyst Data Store and schedule debounced Stratus DB backup without blocking HTTP."""
+    try:
+        from backend.app.db.bootstrap import schedule_stratus_sync
+        schedule_stratus_sync(force=True)
+    except Exception:
+        pass
+
+    try:
+        from backend.app.services.catalyst_cloud_db import mirror_async
+        user_row = db.query(User).filter(User.id == user_payload["id"]).first()
+        pwd_hash = user_row.password_hash if user_row else ""
+        mirror_async(
+            "PlutoUsers",
+            {
+                "user_id": user_payload["id"],
+                "email": user_payload["email"],
+                "full_name": user_payload["full_name"],
+                "role": user_payload["role"],
+                "email_verified": bool(user_payload.get("email_verified", False)),
+                "password_hash": pwd_hash,
+                "is_active": True,
+                "created_at": user_payload.get("created_at") or "",
+            },
+            "user_id",
+            user_payload["id"],
+        )
+    except Exception:
+        pass
+
+
 @router.post("/register", status_code=201)
 def register(payload: RegisterRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     """Register a new candidate account (strictly candidate role only)."""
@@ -144,31 +175,7 @@ def register(payload: RegisterRequest, request: Request, response: Response, db:
         user_agent=request.headers.get("user-agent"),
     )
     _set_session_cookies(response, result["raw_refresh"], result["csrf_token"])
-    try:
-        from backend.app.db.bootstrap import sync_sqlite_to_stratus
-        sync_sqlite_to_stratus()
-    except Exception:
-        from backend.app.db.bootstrap import schedule_stratus_sync
-        schedule_stratus_sync(force=True)
-
-    from backend.app.services.catalyst_cloud_db import mirror_async
-    u = result["user"]
-    user_row = db.query(User).filter(User.id == u["id"]).first()
-    pwd_hash = user_row.password_hash if user_row else ""
-    mirror_async(
-        "PlutoUsers",
-        {
-            "user_id": u["id"],
-            "email": u["email"],
-            "full_name": u["full_name"],
-            "role": u["role"],
-            "password_hash": pwd_hash,
-            "is_active": True,
-            "created_at": u.get("created_at") or "",
-        },
-        "user_id",
-        u["id"],
-    )
+    _persist_auth_user_cloud(db, result["user"])
     return {
         "user": result["user"],
         "access_token": result["access_token"],
@@ -194,31 +201,7 @@ def login_candidate(payload: LoginRequest, request: Request, response: Response,
         user_agent=request.headers.get("user-agent"),
     )
     _set_session_cookies(response, result["raw_refresh"], result["csrf_token"])
-    try:
-        from backend.app.db.bootstrap import sync_sqlite_to_stratus
-        sync_sqlite_to_stratus()
-    except Exception:
-        from backend.app.db.bootstrap import schedule_stratus_sync
-        schedule_stratus_sync(force=True)
-
-    from backend.app.services.catalyst_cloud_db import mirror_async
-    u = result["user"]
-    user_row = db.query(User).filter(User.id == u["id"]).first()
-    pwd_hash = user_row.password_hash if user_row else ""
-    mirror_async(
-        "PlutoUsers",
-        {
-            "user_id": u["id"],
-            "email": u["email"],
-            "full_name": u["full_name"],
-            "role": u["role"],
-            "password_hash": pwd_hash,
-            "is_active": True,
-            "created_at": u.get("created_at") or "",
-        },
-        "user_id",
-        u["id"],
-    )
+    _persist_auth_user_cloud(db, result["user"])
     return {
         "user": result["user"],
         "access_token": result["access_token"],
@@ -244,31 +227,7 @@ def login_admin(payload: LoginRequest, request: Request, response: Response, db:
         user_agent=request.headers.get("user-agent"),
     )
     _set_session_cookies(response, result["raw_refresh"], result["csrf_token"])
-    try:
-        from backend.app.db.bootstrap import sync_sqlite_to_stratus
-        sync_sqlite_to_stratus()
-    except Exception:
-        from backend.app.db.bootstrap import schedule_stratus_sync
-        schedule_stratus_sync(force=True)
-
-    from backend.app.services.catalyst_cloud_db import mirror_async
-    u = result["user"]
-    user_row = db.query(User).filter(User.id == u["id"]).first()
-    pwd_hash = user_row.password_hash if user_row else ""
-    mirror_async(
-        "PlutoUsers",
-        {
-            "user_id": u["id"],
-            "email": u["email"],
-            "full_name": u["full_name"],
-            "role": u["role"],
-            "password_hash": pwd_hash,
-            "is_active": True,
-            "created_at": u.get("created_at") or "",
-        },
-        "user_id",
-        u["id"],
-    )
+    _persist_auth_user_cloud(db, result["user"])
     return {
         "user": result["user"],
         "access_token": result["access_token"],
@@ -296,31 +255,7 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
         raise
 
     _set_session_cookies(response, result["raw_refresh"], result["csrf_token"])
-    try:
-        from backend.app.db.bootstrap import sync_sqlite_to_stratus
-        sync_sqlite_to_stratus()
-    except Exception:
-        from backend.app.db.bootstrap import schedule_stratus_sync
-        schedule_stratus_sync(force=True)
-
-    from backend.app.services.catalyst_cloud_db import mirror_async
-    u = result["user"]
-    user_row = db.query(User).filter(User.id == u["id"]).first()
-    pwd_hash = user_row.password_hash if user_row else ""
-    mirror_async(
-        "PlutoUsers",
-        {
-            "user_id": u["id"],
-            "email": u["email"],
-            "full_name": u["full_name"],
-            "role": u["role"],
-            "password_hash": pwd_hash,
-            "is_active": True,
-            "created_at": u.get("created_at") or "",
-        },
-        "user_id",
-        u["id"],
-    )
+    _persist_auth_user_cloud(db, result["user"])
     return {
         "user": result["user"],
         "access_token": result["access_token"],

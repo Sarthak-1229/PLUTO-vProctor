@@ -27,6 +27,7 @@ export function ReportView({
   const [expandedQuestion, setExpandedQuestion] = useState(0)
   const [videoSrcUrl, setVideoSrcUrl] = useState(null)
   const [downloadingPdf, setDownloadingPdf] = useState(false)
+  const [pdfError, setPdfError] = useState('')
   const videoRef = useRef(null)
 
   useEffect(() => {
@@ -50,6 +51,7 @@ export function ReportView({
   const handleDownloadPdf = async () => {
     if (!sessionId) return
     setDownloadingPdf(true)
+    setPdfError('')
     try {
       const res = await authFetch(`/api/report/${sessionId}/pdf`)
       if (!res.ok) throw new Error('Unable to export PDF')
@@ -63,7 +65,7 @@ export function ReportView({
       a.remove()
       URL.revokeObjectURL(url)
     } catch (e) {
-      alert(e.message || 'Failed to download PDF report.')
+      setPdfError(e.message || 'Failed to download PDF report.')
     } finally {
       setDownloadingPdf(false)
     }
@@ -108,6 +110,34 @@ export function ReportView({
   }
 
   const categoryScores = reportData.category_scores || {}
+  const domainBreakdown = Array.isArray(reportData.domain_breakdown)
+    ? reportData.domain_breakdown
+    : Array.isArray(reportData.summary?.domain_breakdown)
+    ? reportData.summary.domain_breakdown
+    : []
+  const skillBreakdown = Array.isArray(reportData.skill_breakdown)
+    ? reportData.skill_breakdown
+    : Array.isArray(reportData.summary?.skill_breakdown)
+    ? reportData.summary.skill_breakdown
+    : []
+  const reportDateRaw = reportData.created_at || reportData.timestamp
+  const reportDateText = reportDateRaw ? new Date(reportDateRaw).toLocaleDateString() : '--'
+
+  const masteryStyle = (level) => {
+    if (level === 'Strong') return 'bg-[#A7F3D0] text-emerald-950'
+    if (level === 'Proficient') return 'bg-[#BAE6FD] text-sky-950'
+    if (level === 'Developing') return 'bg-[#FEF08A] text-amber-950'
+    if (level === 'Gap') return 'bg-[#FECDD3] text-red-950'
+    return 'bg-[#E5E7EB] text-slate-700'
+  }
+
+  const barColor = (score) => {
+    if (score === null || score === undefined) return 'bg-slate-300'
+    if (score >= 80) return 'bg-emerald-500'
+    if (score >= 65) return 'bg-sky-500'
+    if (score >= 45) return 'bg-amber-400'
+    return 'bg-rose-500'
+  }
 
   return (
     <div className="space-y-8 pb-12">
@@ -125,7 +155,7 @@ export function ReportView({
             <span>•</span>
             <span>{reportData.company}</span>
             <span>•</span>
-            <span>{new Date(reportData.timestamp || Date.now()).toLocaleDateString()}</span>
+            <span>{reportDateText}</span>
           </p>
         </div>
 
@@ -137,7 +167,7 @@ export function ReportView({
             </span>
             <div className="flex items-baseline justify-center space-x-1 mt-0.5">
               <span className="text-4xl font-black font-mono text-black">
-                {reportData.overall_score !== undefined ? reportData.overall_score : 85}
+                {reportData.overall_score !== undefined && reportData.overall_score !== null ? reportData.overall_score : 0}
               </span>
               <span className="text-sm font-black font-mono text-slate-500">/100</span>
             </div>
@@ -152,12 +182,19 @@ export function ReportView({
             </span>
             <div className="mt-0.5">
               <span className="inline-block px-3.5 py-1 bg-[#FFE600] border-2 border-black rounded-lg text-2xl font-black font-mono text-black shadow-[2px_2px_0px_0px_#000] rotate-[-3deg]">
-                {reportData.grade || 'A'}
+                {reportData.grade || '--'}
               </span>
             </div>
           </div>
         </div>
       </div>
+
+      {pdfError && (
+        <div className="p-3 bg-[#FEE2E2] border-2 border-black rounded-xl text-xs font-bold text-red-950 flex items-center space-x-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{pdfError}</span>
+        </div>
+      )}
 
       {/* 4 Category Score Deck */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -168,7 +205,7 @@ export function ReportView({
             <span className="font-mono bg-white px-1.5 py-0.5 rounded border border-black text-[10px]">35% Wgt</span>
           </div>
           <p className="text-3xl font-black text-black font-mono pt-1">
-            {categoryScores.technical_depth?.toFixed(1) ?? '85.0'}
+            {categoryScores.technical_depth !== undefined ? Number(categoryScores.technical_depth).toFixed(1) : '0.0'}
             <span className="text-xs text-slate-600 font-bold ml-1">/100</span>
           </p>
         </div>
@@ -180,7 +217,9 @@ export function ReportView({
             <span className="font-mono bg-white px-1.5 py-0.5 rounded border border-black text-[10px]">25% Wgt</span>
           </div>
           <p className="text-3xl font-black text-black font-mono pt-1">
-            {categoryScores.communication?.toFixed(1) ?? '80.0'}
+            {(categoryScores.communication ?? categoryScores.confidence_fluency) !== undefined
+              ? Number(categoryScores.communication ?? categoryScores.confidence_fluency).toFixed(1)
+              : '0.0'}
             <span className="text-xs text-slate-600 font-bold ml-1">/100</span>
           </p>
         </div>
@@ -192,7 +231,7 @@ export function ReportView({
             <span className="font-mono bg-white px-1.5 py-0.5 rounded border border-black text-[10px]">25% Wgt</span>
           </div>
           <p className="text-3xl font-black text-black font-mono pt-1">
-            {categoryScores.proctoring_integrity?.toFixed(1) ?? '90.0'}
+            {categoryScores.proctoring_integrity !== undefined ? Number(categoryScores.proctoring_integrity).toFixed(1) : '0.0'}
             <span className="text-xs text-slate-600 font-bold ml-1">/100</span>
           </p>
         </div>
@@ -204,11 +243,123 @@ export function ReportView({
             <span className="font-mono bg-white px-1.5 py-0.5 rounded border border-black text-[10px]">15% Wgt</span>
           </div>
           <p className="text-3xl font-black text-black font-mono pt-1">
-            {categoryScores.resume_relevance?.toFixed(1) ?? '85.0'}
+            {(categoryScores.resume_relevance ?? categoryScores.resume_fit) !== undefined
+              ? Number(categoryScores.resume_relevance ?? categoryScores.resume_fit).toFixed(1)
+              : '0.0'}
             <span className="text-xs text-slate-600 font-bold ml-1">/100</span>
           </p>
         </div>
       </div>
+
+      {/* Domain-Wise Technical Knowledge Breakdown */}
+      {(domainBreakdown.length > 0 || skillBreakdown.length > 0) && (
+        <div className="bg-white border-[3px] border-black rounded-3xl p-6 sm:p-8 shadow-[6px_6px_0px_0px_#000] space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-black pb-3">
+            <div>
+              <h3 className="text-xl font-black uppercase text-black tracking-tight">
+                Domain & Factor Technical Knowledge Breakdown
+              </h3>
+              <p className="text-xs font-bold text-slate-600 mt-0.5">
+                Granular knowledge score for each role domain, skill area, and technical concept evaluated in this session.
+              </p>
+            </div>
+            <span className="px-2.5 py-1 bg-[#FFE600] border-2 border-black rounded-lg text-[10px] font-black uppercase">
+              {domainBreakdown.length} Domains • {skillBreakdown.length} Factors
+            </span>
+          </div>
+
+          {domainBreakdown.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {domainBreakdown.map((d) => (
+                <div
+                  key={d.domain}
+                  className="p-4 bg-[#F4F0EA] border-2 border-black rounded-2xl shadow-[3px_3px_0px_0px_#000] flex flex-col justify-between space-y-3"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-sm font-black text-black leading-snug">{d.domain}</span>
+                      <span className={`px-2 py-0.5 rounded border border-black text-[10px] font-black uppercase shrink-0 ${masteryStyle(d.mastery_level)}`}>
+                        {d.mastery_level}
+                      </span>
+                    </div>
+
+                    <div className="flex items-baseline justify-between">
+                      <span className="text-2xl font-black font-mono text-black">
+                        {d.score !== null && d.score !== undefined ? `${Number(d.score).toFixed(1)}%` : 'N/A'}
+                      </span>
+                      <span className="text-[11px] font-bold text-slate-600">
+                        {d.questions_count || 0} {d.questions_count === 1 ? 'question' : 'questions'}
+                      </span>
+                    </div>
+
+                    <div className="w-full h-3 bg-white border-2 border-black rounded-full overflow-hidden">
+                      <div
+                        className={`h-full transition-all ${barColor(d.score)}`}
+                        style={{ width: `${Math.max(0, Math.min(100, d.score ?? 0))}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {(d.matched_keywords?.length > 0 || d.missed_keywords?.length > 0) && (
+                    <div className="space-y-1.5 pt-2 border-t border-slate-300">
+                      {d.matched_keywords?.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {d.matched_keywords.slice(0, 4).map((kw) => (
+                            <span key={kw} className="px-1.5 py-0.5 bg-[#DCFCE7] border border-black rounded text-[10px] font-black text-emerald-950">
+                              ✓ {kw}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {d.missed_keywords?.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {d.missed_keywords.slice(0, 4).map((kw) => (
+                            <span key={kw} className="px-1.5 py-0.5 bg-[#FECDD3] border border-black rounded text-[10px] font-bold text-red-950">
+                              ✗ {kw}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {skillBreakdown.length > 0 && (
+            <div className="space-y-3 pt-2 border-t-2 border-dashed border-black">
+              <h4 className="text-xs font-black uppercase text-slate-700 tracking-wider">
+                Factor & Skill-Level Mastery (SQL, Concepts, Role Competencies)
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {skillBreakdown.map((sk) => (
+                  <div key={`${sk.source}_${sk.skill}`} className="p-3 bg-white border-2 border-black rounded-xl space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-black text-black truncate" title={sk.skill}>{sk.skill}</span>
+                      <span className="font-mono font-black text-black shrink-0">
+                        {sk.score !== null && sk.score !== undefined ? `${Math.round(sk.score)}%` : 'N/A'}
+                      </span>
+                    </div>
+                    <div className="w-full h-2 bg-[#F4F0EA] border border-black rounded-full overflow-hidden">
+                      <div
+                        className={`h-full ${barColor(sk.score)}`}
+                        style={{ width: `${Math.max(0, Math.min(100, sk.score ?? 0))}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] font-bold text-slate-500">
+                      <span>{sk.source}</span>
+                      <span className={`px-1.5 py-0.2 rounded border border-black font-black uppercase ${masteryStyle(sk.mastery_level)}`}>
+                        {sk.mastery_level}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Competency Overview */}
       {reportData.radar_metrics && (
@@ -339,11 +490,27 @@ export function ReportView({
                     <span className="w-7 h-7 rounded-lg bg-black text-[#FFE600] text-xs font-black flex items-center justify-center shrink-0">
                       {idx + 1}
                     </span>
-                    <span className="text-sm font-black text-black">{q.question}</span>
+                    <div className="space-y-1">
+                      <span className="text-sm font-black text-black block">{q.question}</span>
+                      {(q.domain || q.skills?.length > 0) && (
+                        <div className="flex flex-wrap gap-1">
+                          {q.domain && (
+                            <span className="px-1.5 py-0.5 bg-[#E0E7FF] border border-black rounded text-[10px] font-black uppercase text-indigo-950">
+                              {q.domain}
+                            </span>
+                          )}
+                          {q.skills?.slice(0, 3).map((sk) => (
+                            <span key={sk} className="px-1.5 py-0.5 bg-white border border-black rounded text-[10px] font-bold text-slate-700">
+                              {sk}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center space-x-3">
+                  <div className="flex items-center space-x-3 shrink-0">
                     <span className="text-xs font-mono font-black px-2.5 py-1 rounded bg-white border border-black shadow-[1px_1px_0px_0px_#000]">
-                      {q.score !== undefined ? q.score.toFixed(0) : 80}/100
+                      {q.score !== undefined && q.score !== null ? Number(q.score).toFixed(0) : 0}/100
                     </span>
                     <ChevronDown
                       className={`w-5 h-5 text-black stroke-[2.5] transition-transform ${
@@ -412,7 +579,7 @@ export function ReportView({
                           Depth: <strong>{q.rubric_breakdown.technical_depth ?? q.score}%</strong>
                         </span>
                         <span className="px-2.5 py-1 rounded bg-[#DCFCE7] border border-black text-emerald-900">
-                          Clarity: <strong>{q.rubric_breakdown.communication_clarity ?? 85}%</strong>
+                          Clarity: <strong>{q.rubric_breakdown.communication_clarity ?? 0}%</strong>
                         </span>
                       </div>
                     )}

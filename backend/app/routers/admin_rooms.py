@@ -36,17 +36,14 @@ from backend.app.services.security_service import record_audit_event
 router = APIRouter(prefix="/api/admin/rooms", tags=["Admin Rooms"])
 
 
-def _broadcast_snapshot_background(room_id: str, snapshot: Dict[str, Any]) -> None:
-    """Best-effort async notification to connected participants."""
+async def _broadcast_snapshot_async(room_id: str, snapshot: Dict[str, Any]) -> None:
+    """Broadcast updated room snapshot to connected WebSocket participants."""
     try:
-        loop = asyncio.get_running_loop()
-        loop.create_task(
-            room_manager.broadcast_to_room(
-                room_id,
-                {"type": "room.snapshot", "snapshot": snapshot},
-            )
+        await room_manager.broadcast_to_room(
+            room_id,
+            {"type": "room.snapshot", "snapshot": snapshot},
         )
-    except RuntimeError:
+    except Exception:
         pass
 
 
@@ -148,19 +145,19 @@ def generate_invite_endpoint(
 
 
 @router.post("/{room_id}/start", response_model=Dict[str, Any])
-def start_room_endpoint(
+async def start_room_endpoint(
     room_id: str,
     admin_user: User = Depends(require_roles(["admin", "super_admin"])),
     db: Session = Depends(get_db),
 ):
     """Start live interview, activate first question, and broadcast snapshot."""
     snapshot = start_interview_room(db, room_id, admin_user=admin_user)
-    _broadcast_snapshot_background(room_id, snapshot)
+    await _broadcast_snapshot_async(room_id, snapshot)
     return snapshot
 
 
 @router.post("/{room_id}/pause", response_model=Dict[str, Any])
-def pause_room_endpoint(
+async def pause_room_endpoint(
     room_id: str,
     payload: Optional[RoomActionSchema] = None,
     admin_user: User = Depends(require_roles(["admin", "super_admin"])),
@@ -173,48 +170,48 @@ def pause_room_endpoint(
         admin_user=admin_user,
         reason=payload.reason if payload else None,
     )
-    _broadcast_snapshot_background(room_id, snapshot)
+    await _broadcast_snapshot_async(room_id, snapshot)
     return snapshot
 
 
 @router.post("/{room_id}/resume", response_model=Dict[str, Any])
-def resume_room_endpoint(
+async def resume_room_endpoint(
     room_id: str,
     admin_user: User = Depends(require_roles(["admin", "super_admin"])),
     db: Session = Depends(get_db),
 ):
     """Resume paused live interview."""
     snapshot = resume_interview_room(db, room_id, admin_user=admin_user)
-    _broadcast_snapshot_background(room_id, snapshot)
+    await _broadcast_snapshot_async(room_id, snapshot)
     return snapshot
 
 
 @router.post("/{room_id}/advance", response_model=Dict[str, Any])
-def advance_question_endpoint(
+async def advance_question_endpoint(
     room_id: str,
     admin_user: User = Depends(require_roles(["admin", "super_admin"])),
     db: Session = Depends(get_db),
 ):
     """Advance to the next question in the room."""
     snapshot = advance_room_question(db, room_id, admin_user=admin_user)
-    _broadcast_snapshot_background(room_id, snapshot)
+    await _broadcast_snapshot_async(room_id, snapshot)
     return snapshot
 
 
 @router.post("/{room_id}/skip", response_model=Dict[str, Any])
-def skip_question_endpoint(
+async def skip_question_endpoint(
     room_id: str,
     admin_user: User = Depends(require_roles(["admin", "super_admin"])),
     db: Session = Depends(get_db),
 ):
     """Skip currently active question."""
     snapshot = skip_room_question(db, room_id, admin_user=admin_user)
-    _broadcast_snapshot_background(room_id, snapshot)
+    await _broadcast_snapshot_async(room_id, snapshot)
     return snapshot
 
 
 @router.post("/{room_id}/reorder", response_model=Dict[str, Any])
-def reorder_questions_endpoint(
+async def reorder_questions_endpoint(
     room_id: str,
     payload: ReorderQuestionsSchema,
     admin_user: User = Depends(require_roles(["admin", "super_admin"])),
@@ -227,12 +224,12 @@ def reorder_questions_endpoint(
         admin_user=admin_user,
         ordered_question_ids=payload.ordered_question_ids,
     )
-    _broadcast_snapshot_background(room_id, snapshot)
+    await _broadcast_snapshot_async(room_id, snapshot)
     return snapshot
 
 
 @router.post("/{room_id}/end", response_model=Dict[str, Any])
-def end_room_endpoint(
+async def end_room_endpoint(
     room_id: str,
     payload: Optional[RoomActionSchema] = None,
     admin_user: User = Depends(require_roles(["admin", "super_admin"])),
@@ -245,12 +242,12 @@ def end_room_endpoint(
         admin_user=admin_user,
         reason=payload.reason if payload else None,
     )
-    _broadcast_snapshot_background(room_id, snapshot)
+    await _broadcast_snapshot_async(room_id, snapshot)
     return snapshot
 
 
 @router.delete("/{room_id}")
-def cancel_room_endpoint(
+async def cancel_room_endpoint(
     room_id: str,
     admin_user: User = Depends(require_roles(["admin", "super_admin"])),
     db: Session = Depends(get_db),
@@ -263,6 +260,6 @@ def cancel_room_endpoint(
     transition_room_state(db, room, "CANCELLED", actor_user=admin_user)
     db.commit()
     snapshot = serialize_room_snapshot(db, room, admin_user)
-    _broadcast_snapshot_background(room_id, snapshot)
+    await _broadcast_snapshot_async(room_id, snapshot)
     return {"status": "cancelled", "room_id": room_id}
 

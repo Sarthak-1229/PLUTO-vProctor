@@ -81,7 +81,7 @@ class RoadmapService:
             current_grade = "D (Foundational Prep Needed)"
 
         skill_averages = {
-            k: round(sum(vals) / max(len(vals), 1), 1) if vals else 75.0
+            k: round(sum(vals) / max(len(vals), 1), 1) if vals else 0.0
             for k, vals in category_sums.items()
         }
 
@@ -110,8 +110,8 @@ class RoadmapService:
                 "title": "Core Technical Mastery",
                 "category": "technical_depth",
                 "target_score": 85.0,
-                "current_score": skills.get("technical_depth", 70.0),
-                "status": "completed" if skills.get("technical_depth", 0) >= 85 else "in_progress",
+                "current_score": skills.get("technical_depth", 0.0),
+                "status": "completed" if skills.get("technical_depth", 0.0) >= 85 else ("in_progress" if skills else "not_started"),
                 "action_items": [
                     "Review database indexing and transaction isolation levels",
                     "Study distributed consensus algorithms (Raft, Paxos)",
@@ -123,8 +123,8 @@ class RoadmapService:
                 "title": "Verbal Fluency & Pacing",
                 "category": "communication",
                 "target_score": 80.0,
-                "current_score": skills.get("communication", 75.0),
-                "status": "completed" if skills.get("communication", 0) >= 80 else "in_progress",
+                "current_score": skills.get("communication", 0.0),
+                "status": "completed" if skills.get("communication", 0.0) >= 80 else ("in_progress" if skills else "not_started"),
                 "action_items": [
                     "Consciously replace filler words ('um', 'like') with silent 1-second pauses",
                     "Maintain steady conversational pace of 120-140 words per minute",
@@ -136,8 +136,8 @@ class RoadmapService:
                 "title": "Proctoring Poise & Eye Contact",
                 "category": "proctoring_integrity",
                 "target_score": 85.0,
-                "current_score": skills.get("proctoring_integrity", 80.0),
-                "status": "completed" if skills.get("proctoring_integrity", 0) >= 85 else "in_progress",
+                "current_score": skills.get("proctoring_integrity", 0.0),
+                "status": "completed" if skills.get("proctoring_integrity", 0.0) >= 85 else ("in_progress" if skills else "not_started"),
                 "action_items": [
                     "Calibrate webcam at eye level to prevent natural downward gaze tilt",
                     "Keep hands relaxed and upper body centered within the camera bounding box",
@@ -149,8 +149,8 @@ class RoadmapService:
                 "title": "Role & Resume Alignment",
                 "category": "resume_relevance",
                 "target_score": 90.0,
-                "current_score": skills.get("resume_relevance", 85.0),
-                "status": "completed" if skills.get("resume_relevance", 0) >= 90 else "in_progress",
+                "current_score": skills.get("resume_relevance", 0.0),
+                "status": "completed" if skills.get("resume_relevance", 0.0) >= 90 else ("in_progress" if skills else "not_started"),
                 "action_items": [
                     "Update resume technical skills section with verified competencies",
                     "Review targeted job recommendations and tailor project bullet points",

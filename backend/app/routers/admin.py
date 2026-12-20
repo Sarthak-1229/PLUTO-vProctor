@@ -139,7 +139,7 @@ def get_user_details(
 
     stats = {
         "total_sessions": len(sessions),
-        "completed_sessions": len([s for s in sessions if s.interview_status == "COMPLETED"]),
+        "completed_sessions": len([s for s in sessions if s.interview_status in ("COMPLETED", "ANALYZED")]),
         "average_score": round(sum(scores) / len(scores), 1) if scores else None,
         "highest_score": max(scores) if scores else None,
     }
@@ -192,7 +192,7 @@ def get_user_interview_history(
             "screening_fit": sess.screening_fit,
             "screening_status": sess.screening_status,
             "created_at": sess.created_at.isoformat() if sess.created_at else None,
-            "duration_seconds": sess.duration_seconds if hasattr(sess, "duration_seconds") else None,
+            "duration_seconds": getattr(sess, "duration_seconds", None),
             "has_report": rep is not None,
             "overall_score": rep.overall_score if rep else None,
             "grade": rep.grade if rep else None,

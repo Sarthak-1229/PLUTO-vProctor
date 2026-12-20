@@ -128,17 +128,24 @@ def ensure_role_templates_seeded(db: Session) -> None:
 
 
 def _skill_matches(candidate_skills_norm: Set[str], target_skill: str) -> bool:
+    import re
     t = target_skill.strip().lower()
     if not t:
         return False
     if t in candidate_skills_norm:
         return True
-    t_tokens = {tok for tok in t.replace("&", " ").replace("/", " ").split() if len(tok) >= 3}
+    t_tokens = {tok for tok in re.findall(r"[a-z0-9+#.]+", t) if len(tok) >= 3}
     for cs in candidate_skills_norm:
-        if cs in t or t in cs:
+        cs_clean = cs.strip().lower()
+        if not cs_clean:
+            continue
+        # Use strict word-boundary matching so short skills ("r", "c", "go", "ai") never match inside "React"/"Cloud"
+        if len(cs_clean) >= 2 and re.search(r"(?<![a-z0-9])" + re.escape(cs_clean) + r"(?![a-z0-9])", t):
             return True
-        cs_tokens = {tok for tok in cs.replace("&", " ").replace("/", " ").split() if len(tok) >= 3}
-        if t_tokens and cs_tokens and (len(t_tokens & cs_tokens) >= max(1, len(t_tokens) // 2)):
+        if len(t) >= 2 and re.search(r"(?<![a-z0-9])" + re.escape(t) + r"(?![a-z0-9])", cs_clean):
+            return True
+        cs_tokens = {tok for tok in re.findall(r"[a-z0-9+#.]+", cs_clean) if len(tok) >= 3}
+        if t_tokens and cs_tokens and (len(t_tokens & cs_tokens) >= max(2 if len(t_tokens) >= 2 else 1, len(t_tokens) // 2 + 1 if len(t_tokens) >= 3 else 1)):
             return True
     return False
 

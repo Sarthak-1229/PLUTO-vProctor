@@ -231,30 +231,46 @@ def download_db_snapshot_from_filestore() -> Optional[bytes]:
 
     file_id = cache_get(CACHE_DB_FILE_ID_KEY)
 
-    # If Cache key is missing/cold, inspect File Store folder files directly to find latest snapshot
+    # If Cache key is missing/cold, inspect File Store folder files directly (paginated)
+    # and pick strictly the highest integer timestamp in `pluto_db_<ts>.db`.
     if not file_id:
         try:
+            import re
             from zcatalyst_sdk._constants import CredentialUser
-            resp = folder._requester.request(
-                method="GET",
-                path=f"/folder/{folder._id}/file",
-                user=CredentialUser.ADMIN,
-            )
-            file_list = resp.response_json.get("data") or []
-            db_files = [
-                f for f in file_list
-                if isinstance(f, dict) and str(f.get("file_name", "")).startswith("pluto_db_")
-            ]
-            if db_files:
-                db_files.sort(
-                    key=lambda x: str(x.get("created_time") or x.get("id") or ""),
-                    reverse=True,
+            all_db_files: List[Dict[str, Any]] = []
+            offset = 1
+            for _ in range(5):
+                resp = folder._requester.request(
+                    method="GET",
+                    path=f"/folder/{folder._id}/file",
+                    params={"max_rows": 100, "next_token": offset} if offset > 1 else {"max_rows": 100},
+                    user=CredentialUser.ADMIN,
                 )
-                file_id = str(db_files[0].get("id"))
+                rjson = resp.response_json if hasattr(resp, "response_json") and isinstance(resp.response_json, dict) else {}
+                file_list = rjson.get("data") or []
+                if not file_list:
+                    break
+                for f in file_list:
+                    if isinstance(f, dict) and str(f.get("file_name", "")).startswith("pluto_db_"):
+                        all_db_files.append(f)
+                if len(file_list) < 100:
+                    break
+                offset += len(file_list)
+
+            if all_db_files:
+                def _snap_sort_key(item: Dict[str, Any]) -> tuple[int, str, str]:
+                    fname = str(item.get("file_name") or "")
+                    m = re.search(r"pluto_db_(\d+)", fname)
+                    ts_num = int(m.group(1)) if m else 0
+                    return (ts_num, str(item.get("created_time") or ""), str(item.get("id") or ""))
+
+                all_db_files.sort(key=_snap_sort_key, reverse=True)
+                file_id = str(all_db_files[0].get("id"))
                 logger.info(
-                    "Discovered latest DB snapshot directly from File Store folder: %s (file_id=%s)",
-                    db_files[0].get("file_name"),
+                    "Discovered newest DB snapshot directly from File Store folder: %s (file_id=%s, candidates=%d)",
+                    all_db_files[0].get("file_name"),
                     file_id,
+                    len(all_db_files),
                 )
                 cache_put(CACHE_DB_FILE_ID_KEY, file_id, expiry_hours=720)
         except Exception as exc:
@@ -419,6 +435,7 @@ def lookup_user_in_datastore(email: str) -> Optional[Dict[str, Any]]:
                 full_name_col = col_map.get("full_name") or "full_name"
                 role_col = col_map.get("role") or "role"
                 pwd_col = col_map.get("password_hash") or "password_hash"
+                verified_col = col_map.get("email_verified") or "email_verified"
                 created_col = col_map.get("created_at") or "created_at"
                 return {
                     "id": row_obj.get(user_id_col) or f"usr_recovered_{int(time.time())}",
@@ -426,6 +443,7 @@ def lookup_user_in_datastore(email: str) -> Optional[Dict[str, Any]]:
                     "full_name": row_obj.get(full_name_col) or "Candidate",
                     "role": row_obj.get(role_col) or "candidate",
                     "password_hash": row_obj.get(pwd_col),
+                    "email_verified": bool(row_obj.get(verified_col, False)),
                     "created_at": row_obj.get(created_col),
                 }
 
@@ -478,6 +496,7 @@ def mirror_row_to_datastore(table_name: str, row_data: Dict[str, Any], unique_co
             "role": ["role", "user_role", "type"],
             "password_hash": ["password_hash", "password", "hash"],
             "is_active": ["is_active", "active", "status"],
+            "email_verified": ["email_verified", "verified"],
             "created_at": ["created_at", "joined_at", "reg_date"],
         }
 
@@ -511,10 +530,10 @@ def mirror_row_to_datastore(table_name: str, row_data: Dict[str, Any], unique_co
         tbl = catalyst_app.datastore().table(actual_name)
         actual_unique_col = col_map.get(unique_col.lower())
         existing_row_id = None
+        zcql = catalyst_app.zcql()
         if actual_unique_col:
             try:
                 safe_val = _sanitize_zcql_literal(str(unique_val))
-                zcql = catalyst_app.zcql()
                 existing = zcql.execute_query(
                     f"SELECT ROWID FROM {actual_name} WHERE {actual_unique_col} = '{safe_val}' LIMIT 1"
                 )
@@ -522,6 +541,19 @@ def mirror_row_to_datastore(table_name: str, row_data: Dict[str, Any], unique_co
                     existing_row_id = existing[0][actual_name]["ROWID"]
             except Exception:
                 existing_row_id = None
+
+        # Prevent duplicate PlutoUsers rows across cold boots when user_id changed but email matches
+        if not existing_row_id and actual_name.lower() == "plutousers" and row_data.get("email") and col_map.get("email"):
+            try:
+                email_col = col_map["email"]
+                safe_email = _sanitize_zcql_literal(str(row_data["email"]).strip().lower())
+                existing_by_email = zcql.execute_query(
+                    f"SELECT ROWID FROM {actual_name} WHERE {email_col} = '{safe_email}' LIMIT 1"
+                )
+                if existing_by_email and isinstance(existing_by_email, list) and existing_by_email[0].get(actual_name, {}).get("ROWID"):
+                    existing_row_id = existing_by_email[0][actual_name]["ROWID"]
+            except Exception:
+                pass
 
         if existing_row_id:
             tbl.update_row({"ROWID": existing_row_id, **mapped_row})
@@ -578,6 +610,7 @@ def sync_all_users_to_datastore() -> int:
                     "role": u.role,
                     "password_hash": u.password_hash,
                     "is_active": u.is_active,
+                    "email_verified": bool(u.email_verified),
                     "created_at": u.created_at.isoformat() if u.created_at else "",
                 }
                 if mirror_row_to_datastore("PlutoUsers", row_data, "user_id", u.id):

@@ -392,8 +392,10 @@ def populate_room_questions(
     query = db.query(Question)
     if default_job_id:
         job = db.query(Job).filter(Job.id == default_job_id).first()
-        if job and job.domain:
-            query = query.filter(Question.domain.ilike(f"%{job.domain}%"))
+        domains = list(getattr(job, "question_domains", None) or []) if job else []
+        if domains:
+            from sqlalchemy import or_
+            query = query.filter(or_(*(Question.domain.ilike(f"%{d}%") for d in domains if str(d).strip())))
     catalog_qs = query.limit(limit).all()
     if not catalog_qs:
         catalog_qs = db.query(Question).limit(limit).all()

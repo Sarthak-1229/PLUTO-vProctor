@@ -43,6 +43,13 @@ export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate
   const pendingCandidatesRef = useRef([])
   const mediaRecorderRef = useRef(null)
   const recordedChunksRef = useRef([])
+  const snapshotRef = useRef(null)
+
+  useEffect(() => {
+    snapshotRef.current = snapshot
+  }, [snapshot])
+
+  const hasSnapshot = Boolean(snapshot)
 
   const isHost = currentUser?.role === 'admin' || currentUser?.role === 'super_admin'
 
@@ -156,7 +163,7 @@ export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate
           localVideoRef.current.srcObject = stream
         }
 
-        const iceServers = snapshot?.ice_servers || [{ urls: 'stun:stun.l.google.com:19302' }]
+        const iceServers = snapshotRef.current?.ice_servers || [{ urls: 'stun:stun.l.google.com:19302' }]
         const pc = new RTCPeerConnection({ iceServers })
         pcRef.current = pc
 
@@ -203,7 +210,7 @@ export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate
       }
     }
 
-    if (snapshot && !pcRef.current) {
+    if (hasSnapshot && !pcRef.current) {
       setupLocalMediaAndWebRTC()
     }
 
@@ -212,6 +219,7 @@ export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate
       if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current)
       if (wsRef.current) wsRef.current.close()
       if (pcRef.current) pcRef.current.close()
+      pcRef.current = null
       if (localStreamRef.current) {
         localStreamRef.current.getTracks().forEach((t) => t.stop())
       }
@@ -219,7 +227,7 @@ export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate
         mediaRecorderRef.current.stop()
       }
     }
-  }, [snapshot, roomId])
+  }, [hasSnapshot, roomId])
 
   // 4. WebSocket Signaling Setup
   const setupWebSocket = (pc) => {

@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from backend.app.config import settings
 from backend.app.pipelines.asr import (
     ASRProvider, Segment, TranscriptionResult, Word, WordSource,
 )
@@ -21,7 +22,7 @@ class DeepgramASRProvider(ASRProvider):
     """Hosted ASR provider using Deepgram Nova-2 API."""
 
     def __init__(self, api_key: Optional[str] = None):
-        self.api_key = api_key or os.environ.get("DEEPGRAM_API_KEY", "")
+        self.api_key = (api_key or settings.DEEPGRAM_API_KEY or os.environ.get("DEEPGRAM_API_KEY", "")).strip()
         self.api_url = "https://api.deepgram.com/v1/listen"
 
     @property
@@ -78,6 +79,8 @@ class DeepgramASRProvider(ASRProvider):
         for w in raw_words:
             raw_text = w.get("punctuated_word", w.get("word", ""))
             clean_text = re.sub(r"[^\w']", "", raw_text.strip().lower())
+            if not clean_text:
+                continue
             words.append(
                 Word(
                     text=clean_text,
@@ -96,6 +99,8 @@ class DeepgramASRProvider(ASRProvider):
                 u_words: List[Word] = []
                 for w in u.get("words", []):
                     clean_text = re.sub(r"[^\w']", "", w.get("word", "").strip().lower())
+                    if not clean_text:
+                        continue
                     u_words.append(
                         Word(
                             text=clean_text,

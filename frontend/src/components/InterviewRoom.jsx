@@ -54,6 +54,18 @@ export function InterviewRoom({
   const questionStartTimeRef = useRef(0)
   const silenceTimerRef = useRef(null)
   const ttsWindowsRef = useRef([])
+  const overallSecondsRef = useRef(0)
+  const isExamPausedRef = useRef(false)
+  const isAiSpeakingRef = useRef(false)
+  const subStateRef = useRef('GREETING')
+  const finalTranscriptRef = useRef('')
+  const manualEditActiveRef = useRef(false)
+  const recognitionActiveRef = useRef(false)
+
+  useEffect(() => { overallSecondsRef.current = overallSeconds }, [overallSeconds])
+  useEffect(() => { isExamPausedRef.current = isExamPaused }, [isExamPaused])
+  useEffect(() => { isAiSpeakingRef.current = isAiSpeaking }, [isAiSpeaking])
+  useEffect(() => { subStateRef.current = subState }, [subState])
 
   // Attach webcam stream to video element
   useEffect(() => {
@@ -92,22 +104,23 @@ export function InterviewRoom({
         })
 
         // Pause speech synthesis if actively speaking
-        if (speechSynthRef.current && isAiSpeaking) {
+        if (speechSynthRef.current && isAiSpeakingRef.current) {
           try { speechSynthRef.current.pause() } catch (e) {}
         }
         // Stop speech recognition while paused
         stopSpeechRecognition()
 
         const now = Date.now()
+        const curSec = overallSecondsRef.current
         if (now - lastLogTime >= 3000) {
           lastLogTime = now
           const event = {
             id: now,
-            rawTime: overallSeconds,
+            rawTime: curSec,
             message: `CRITICAL: Multiple faces detected (${count} persons in camera frame)`,
             type: 'MULTIPLE_FACES_DETECTED',
             penalty: 5,
-            time: formatSeconds(overallSeconds),
+            time: formatSeconds(curSec),
           }
           setProctoringEvents((prev) => [event, ...prev.slice(0, 15)])
         }
@@ -115,19 +128,19 @@ export function InterviewRoom({
       }
 
       // Automatically unpause when exactly 1 face remains in view
-      if (isExamPaused && stats.faceCount === 1) {
+      if (isExamPausedRef.current && stats.faceCount === 1) {
         setIsExamPaused(false)
         setDetectedFacesCount(1)
         setLiveAlert(null)
         if (speechSynthRef.current && speechSynthRef.current.paused) {
           try { speechSynthRef.current.resume() } catch (e) {}
         }
-        if (subState === 'LISTENING') {
+        if (subStateRef.current === 'LISTENING') {
           startSpeechRecognition()
         }
       }
 
-      if (isExamPaused) return
+      if (isExamPausedRef.current) return
 
       const lookingAway = !stats.isDirect || !stats.faceDetected
       setIsLookingAway(lookingAway)
@@ -147,16 +160,17 @@ export function InterviewRoom({
 
         // Log deduction in real-time stream every 3.5 seconds
         const now = Date.now()
+        const curSec = overallSecondsRef.current
         if (now - lastLogTime >= 3500) {
           lastLogTime = now
           const penalty = !stats.faceDetected ? 2 : 1
           const event = {
             id: now,
-            rawTime: overallSeconds,
+            rawTime: curSec,
             message: label,
             type: violationType,
             penalty,
-            time: formatSeconds(overallSeconds),
+            time: formatSeconds(curSec),
           }
           setProctoringEvents((prev) => [event, ...prev.slice(0, 15)])
         }
@@ -169,13 +183,14 @@ export function InterviewRoom({
 
     // Proctoring tab switch / blur listener
     const handleBlur = () => {
+      const curSec = overallSecondsRef.current
       const event = {
         id: Date.now(),
-        rawTime: overallSeconds,
+        rawTime: curSec,
         message: 'Window blur / Tab switch detected',
         type: 'TAB_BLUR',
         penalty: 5,
-        time: formatSeconds(overallSeconds),
+        time: formatSeconds(curSec),
       }
       setProctoringEvents((prev) => [event, ...prev.slice(0, 10)])
       setLiveAlert({ message: 'Tab Switch / Unfocused Window Detected', type: 'TAB_BLUR' })
@@ -188,7 +203,7 @@ export function InterviewRoom({
         liveDetector.onGazeUpdate = null
       }
     }
-  }, [liveDetector, overallSeconds, isExamPaused, isAiSpeaking, subState])
+  }, [liveDetector])
 
   // Format seconds as mm:ss
   const formatSeconds = (sec) => {
@@ -209,15 +224,17 @@ export function InterviewRoom({
     utterance.rate = 1.0
     utterance.pitch = 1.0
 
-    const tStart = overallSeconds
+    const tStart = overallSecondsRef.current
     utterance.onstart = () => {
       setIsAiSpeaking(true)
     }
 
     utterance.onend = () => {
       setIsAiSpeaking(false)
-      const tEnd = overallSeconds
-      ttsWindowsRef.current.push([tStart, tEnd])
+      const tEnd = overallSecondsRef.current
+      if (tEnd >= tStart) {
+        ttsWindowsRef.current.push([tStart, Math.max(tEnd, tStart + 0.5)])
+      }
       if (onEndCallback) onEndCallback()
     }
 
@@ -253,40 +270,79 @@ export function InterviewRoom({
     }
 
     setCandidateTranscript('')
+    finalTranscriptRef.current = ''
+    manualEditActiveRef.current = false
     setQuestionSeconds(0)
-    questionStartTimeRef.current = overallSeconds
+    questionStartTimeRef.current = overallSecondsRef.current
     setFollowUpQuestion(null)
 
     // Speak question text
     speakText(q.question, () => {
       setSubState('LISTENING')
+      subStateRef.current = 'LISTENING'
       startSpeechRecognition()
     })
   }
 
-  // Browser speech recognition
+  // Browser speech recognition with auto-restart, accent-friendly English locale, and manual-edit safety
   const startSpeechRecognition = () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
     if (!SpeechRecognition) return
+
+    if (recognitionRef.current) {
+      try { recognitionRef.current.stop() } catch (e) {}
+      recognitionRef.current = null
+    }
 
     try {
       const recognition = new SpeechRecognition()
       recognition.continuous = true
       recognition.interimResults = true
-      recognition.lang = 'en-US'
+      const browserLang = (navigator.language || '').trim()
+      recognition.lang = browserLang.toLowerCase().startsWith('en') ? browserLang : 'en-IN'
+      recognitionActiveRef.current = true
 
       recognition.onresult = (event) => {
-        let finalTrans = ''
-        for (let i = 0; i < event.results.length; i++) {
-          finalTrans += event.results[i][0].transcript + ' '
+        let newFinalChunk = ''
+        let interimChunk = ''
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const piece = event.results[i][0]?.transcript || ''
+          if (event.results[i].isFinal) {
+            newFinalChunk += piece.trim() + ' '
+          } else {
+            interimChunk += piece
+          }
         }
-        setCandidateTranscript(finalTrans)
-        // Reset silence counter when candidate speaks
+        if (newFinalChunk) {
+          finalTranscriptRef.current = (finalTranscriptRef.current + ' ' + newFinalChunk).replace(/\s+/g, ' ').trim()
+        }
+        const combined = (finalTranscriptRef.current + (interimChunk ? ' ' + interimChunk.trim() : '')).trim()
+        if (combined && !manualEditActiveRef.current) {
+          setCandidateTranscript(combined)
+        }
         setSilenceCounter(0)
       }
 
       recognition.onerror = (e) => {
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+          recognitionActiveRef.current = false
+        }
         console.warn('Speech recognition warning:', e.error)
+      }
+
+      recognition.onend = () => {
+        // Chrome ends continuous SpeechRecognition automatically after ~60s; restart cleanly while listening
+        if (
+          recognitionActiveRef.current
+          && subStateRef.current === 'LISTENING'
+          && !isExamPausedRef.current
+        ) {
+          try {
+            recognition.start()
+          } catch (e) {
+            // Safe ignore if already started or stopped
+          }
+        }
       }
 
       recognition.start()
@@ -297,6 +353,7 @@ export function InterviewRoom({
   }
 
   const stopSpeechRecognition = () => {
+    recognitionActiveRef.current = false
     if (recognitionRef.current) {
       try { recognitionRef.current.stop() } catch (e) {}
       recognitionRef.current = null
@@ -567,7 +624,11 @@ export function InterviewRoom({
                   <textarea
                     rows={3}
                     value={candidateTranscript}
-                    onChange={(e) => setCandidateTranscript(e.target.value)}
+                    onChange={(e) => {
+                      manualEditActiveRef.current = true
+                      finalTranscriptRef.current = e.target.value
+                      setCandidateTranscript(e.target.value)
+                    }}
                     placeholder="Speak your answer clearly... your live speech will appear here. You can also edit or add key notes directly."
                     className="w-full p-3 rounded-lg bg-white border-2 border-black font-mono text-xs text-black placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#FFE600] resize-none"
                   />
@@ -575,7 +636,11 @@ export function InterviewRoom({
                     <span>💡 Speak naturally. Filler words and pauses are evaluated with high precision.</span>
                     {candidateTranscript && (
                       <button
-                        onClick={() => setCandidateTranscript('')}
+                        onClick={() => {
+                          finalTranscriptRef.current = ''
+                          manualEditActiveRef.current = false
+                          setCandidateTranscript('')
+                        }}
                         className="text-black font-black underline uppercase hover:text-red-600"
                       >
                         Clear

@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from backend.app.config import settings
+from backend.app.core.errors import AppError
 from backend.app.db.database import get_db
 from backend.app.db.models import InterviewSession, Job, User
 from backend.app.services.authorization import get_user_when_auth_enabled
@@ -80,9 +81,29 @@ async def upload_or_screen_resume(
     elif fn_lower.endswith(".docx"):
         if not file_bytes.startswith(b"PK\x03\x04"):
             raise HTTPException(status_code=400, detail="Corrupted or invalid DOCX file header.")
+        import io
+        import zipfile
+        try:
+            with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+                if "word/document.xml" not in set(zf.namelist()):
+                    raise HTTPException(status_code=400, detail="Invalid DOCX archive structure (missing word/document.xml).")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Corrupted or unreadable DOCX archive.") from exc
     elif fn_lower.endswith(".txt"):
-        if b"\x00" in file_bytes[:1024]:
+        if b"\x00" in file_bytes[:4096]:
             raise HTTPException(status_code=400, detail="Plain text resume contains binary characters.")
+
+    # Parse and validate document actually resembles a resume BEFORE storing or creating a session
+    parsed = resume_service.parse_resume(file_bytes, filename)
+    if not parsed.get("is_valid_resume", True):
+        raise AppError(
+            status_code=400,
+            code="invalid_resume_document",
+            message=parsed.get("invalid_resume_reason") or "Uploaded file does not appear to be a valid resume.",
+            details=parsed.get("validation_details"),
+        )
 
     # Save to local storage and replicate to Zoho Stratus if configured
     storage_dir = settings.STORAGE_DIR / "resumes"
@@ -90,16 +111,8 @@ async def upload_or_screen_resume(
     session_id = f"sess_{uuid.uuid4().hex[:12]}"
     ext = Path(filename).suffix.lower() or ".pdf"
     stored_filename = f"{session_id}_{uuid.uuid4().hex[:8]}{ext}"
-    saved_path = storage_dir / stored_filename
     from backend.app.services.storage_service import storage_service
     storage_service.save_file("resumes", stored_filename, file_bytes)
-
-    # Parse resume with cleanup guard
-    try:
-        parsed = resume_service.parse_resume(file_bytes, filename)
-    except Exception:
-        saved_path.unlink(missing_ok=True)
-        raise
 
     # Resolve candidate name (User provided > Authenticated profile > Parsed text > Candidate)
     c_name = (candidate_name or "").strip()

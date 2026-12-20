@@ -115,10 +115,10 @@ export function SystemCheckStep({
       if (res.ok) {
         setNetworkPing(Math.round(t1 - t0))
       } else {
-        setNetworkPing(42) // fallback simulated ping
+        setNetworkPing(null)
       }
     } catch (e) {
-      setNetworkPing(38)
+      setNetworkPing(null)
     } finally {
       setPingLoading(false)
     }
@@ -297,7 +297,7 @@ export function SystemCheckStep({
               </div>
               <div className="flex items-center space-x-2">
                 <span className="font-mono text-xs font-black bg-white px-2 py-0.5 border border-black rounded">
-                  {pingLoading ? '...' : `${networkPing || 35} ms`}
+                  {pingLoading ? '...' : (networkPing !== null ? `${networkPing} ms` : 'Unreachable')}
                 </span>
                 <button onClick={runPingTest} className="p-1 hover:bg-slate-200 rounded">
                   <RefreshCw className={`w-3.5 h-3.5 ${pingLoading ? 'animate-spin' : ''}`} />

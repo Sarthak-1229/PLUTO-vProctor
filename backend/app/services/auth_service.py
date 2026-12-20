@@ -433,6 +433,7 @@ def authenticate_user(
             "password_hash": user.password_hash,
             "full_name": user.full_name,
             "role": user.role,
+            "email_verified": bool(user.email_verified),
             "created_at": user.created_at.isoformat() if user.created_at else "",
         }
         cache_put(f"pluto_usr_{email_hash}", json.dumps(user_cache_payload), expiry_hours=720)

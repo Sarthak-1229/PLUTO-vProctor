@@ -33,7 +33,7 @@ async def get_report_json(
                 "session_id": sid,
                 "candidate_name": str(report_data.get("candidate_name", "")),
                 "overall_score": str(report_data.get("overall_score", 0.0)),
-                "grade_band": str(report_data.get("grade_band", "")),
+                "grade_band": str(report_data.get("grade", "")),
             },
             "session_id",
             sid,

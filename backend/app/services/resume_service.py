@@ -208,15 +208,183 @@ class ResumeService:
             if re.search(pattern, text_lower):
                 found_canonical.add(canonical)
 
-        # Layer 2: Fuzzy match for skill phrases (Levenshtein distance <= 1 for longer words)
-        words = re.findall(r"\b[a-z]{4,15}\b", text_lower)
-        for w in words:
-            for s in self.taxonomy:
-                name_low = s["name"].lower()
+        # Layer 2: Fuzzy match only for longer single-word canonical skill names (len >= 7)
+        # to avoid false positives on short English words (e.g. "best" -> "REST", "just" -> "Rust", "code" -> "Node").
+        words = re.findall(r"\b[a-z]{6,20}\b", text_lower)
+        fuzzy_candidates = [
+            s["name"]
+            for s in self.taxonomy
+            if len(s["name"]) >= 7 and s["name"].isalpha()
+        ]
+        for w in set(words):
+            for cname in fuzzy_candidates:
+                name_low = cname.lower()
                 if abs(len(w) - len(name_low)) <= 1 and is_fuzzy_match(w, name_low, max_distance=1):
-                    found_canonical.add(s["name"])
+                    found_canonical.add(cname)
 
         return sorted(list(found_canonical))
+
+    def _extract_exact_skills(self, text: str) -> List[str]:
+        """Return strictly exact/alias-boundary matched skills (no fuzzy matching)."""
+        found_canonical: Set[str] = set()
+        text_lower = " " + text.lower() + " "
+        for alias, canonical in self.canonical_skills.items():
+            pattern = r"(?<![a-zA-Z0-9])" + re.escape(alias) + r"(?![a-zA-Z0-9])"
+            if re.search(pattern, text_lower):
+                found_canonical.add(canonical)
+        return sorted(list(found_canonical))
+
+    def validate_is_resume(
+        self,
+        raw_text: str,
+        sections: Optional[Dict[str, str]] = None,
+        filename: str = "",
+        exact_skills: Optional[List[str]] = None,
+    ) -> Tuple[bool, str, Dict[str, Any]]:
+        """Validate that extracted document text genuinely resembles a candidate resume.
+
+        Prevents arbitrary files (invoices, receipts, essays, source code, blank/binary dumps)
+        from being scored as resumes.
+        """
+        text = (raw_text or "").strip()
+        words = re.findall(r"\S+", text)
+        word_count = len(words)
+        if len(text) < 25 or word_count < 4:
+            return (
+                False,
+                "This file contains too little readable text to be a resume. Please upload a valid PDF, DOCX, or TXT resume with your skills, education, or experience.",
+                {"reason_code": "insufficient_text", "char_count": len(text), "word_count": word_count},
+            )
+
+        non_ws = re.sub(r"\s+", "", text)
+        alpha_count = sum(1 for ch in non_ws if ch.isalpha())
+        alpha_ratio = alpha_count / max(len(non_ws), 1)
+        if alpha_ratio < 0.45:
+            return (
+                False,
+                "This file does not appear to be a readable resume (too many numbers, symbols, or non-text characters).",
+                {"reason_code": "low_alpha_ratio", "alpha_ratio": round(alpha_ratio, 3)},
+            )
+
+        stripped_head = text.lstrip()
+        if stripped_head.startswith(("{", "[", "<?xml", "<!doctype html", "<html")):
+            return (
+                False,
+                "Uploaded file appears to be structured data or markup (JSON/XML/HTML), not a resume.",
+                {"reason_code": "structured_data_file"},
+            )
+
+        text_low = text.lower()
+        heading_re = re.compile(
+            r"(?im)^\s*(?:summary|professional summary|career objective|objective|profile|about me|"
+            r"skills|technical skills|core competencies|competencies|technologies|tech stack|"
+            r"experience|work experience|professional experience|employment history|work history|internships?|"
+            r"education|academic background|qualifications|academics|"
+            r"projects|academic projects|key projects|personal projects|"
+            r"certifications?|licenses?|achievements?|awards?|publications?)\s*(?::|-|—|\||$)",
+        )
+        heading_matches = {m.group(0).strip().rstrip(":-—|").lower() for m in heading_re.finditer(text)}
+        heading_count = len(heading_matches)
+
+        # Reject obvious non-resume business documents (invoices, receipts, billing statements)
+        invoice_terms = (
+            "tax invoice", "invoice #", "invoice number", "bill to", "ship to",
+            "subtotal", "amount due", "total due", "payment receipt", "order confirmation",
+            "tracking number", "gstin", "vat number", "account statement", "balance due",
+            "purchase order", "remit to", "invoice date",
+        )
+        invoice_hits = sum(1 for term in invoice_terms if term in text_low)
+        if invoice_hits >= 2 and heading_count < 2:
+            return (
+                False,
+                "Uploaded document appears to be an invoice, receipt, or billing statement rather than a resume.",
+                {"reason_code": "non_resume_invoice", "invoice_hits": invoice_hits},
+            )
+
+        # Reject source code dumps
+        code_line_re = re.compile(
+            r"(?m)^\s*(?:def\s+\w+\(|class\s+\w+|import\s+\w+|from\s+[\w.]+\s+import|"
+            r"function\s+\w+|const\s+\w+\s*=|let\s+\w+\s*=|var\s+\w+\s*=|"
+            r"#include\s*<|public\s+static\s+|SELECT\s+.+\s+FROM\s+|package\s+[\w.]+;)"
+        )
+        code_hits = len(code_line_re.findall(text))
+        brace_semi_lines = sum(1 for ln in text.splitlines() if ln.strip().endswith((";", "{", "}")))
+        if (code_hits >= 3 or brace_semi_lines >= 6) and heading_count < 2:
+            return (
+                False,
+                "Uploaded file appears to be source code or a technical config file rather than a resume.",
+                {"reason_code": "non_resume_code", "code_hits": code_hits},
+            )
+
+        # Compute positive resume signal score
+        signals: List[str] = []
+        score = 0
+
+        if heading_count > 0:
+            pts = min(4, heading_count * 2)
+            score += pts
+            signals.append(f"headings:{heading_count}")
+
+        has_email = bool(re.search(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", text))
+        has_phone = bool(re.search(r"(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}|\d{5}[\s.-]?\d{5})", text))
+        has_profile_url = bool(re.search(r"\b(?:linkedin\.com|github\.com|gitlab\.com|portfolio)\b", text_low))
+        if has_email or has_phone or has_profile_url:
+            score += 2
+            signals.append("contact_info")
+
+        degree_re = re.compile(
+            r"\b(?:bachelor|master|phd|doctorate|b\.?\s?tech|b\.?\s?e\.?|m\.?\s?tech|m\.?\s?s\.?|b\.?\s?s\.?|"
+            r"bsc|msc|bca|mca|bba|mba|diploma|associate degree|university|college|cgpa|gpa|graduated|graduation)\b",
+            re.IGNORECASE,
+        )
+        if degree_re.search(text):
+            score += 2
+            signals.append("education_credentials")
+
+        has_dates = bool(
+            re.search(
+                r"\b(?:20\d{2}|19\d{2})\s*(?:-|–|—|to)\s*(?:20\d{2}|19\d{2}|present|current)\b",
+                text,
+                re.IGNORECASE,
+            )
+            or re.search(r"\b\d{1,2}\+?\s*(?:years?|yrs?)(?:\s+of)?\s+experience\b", text, re.IGNORECASE)
+            or re.search(r"\b(?:intern|internship|software engineer|developer|analyst|consultant|manager|architect)\b", text_low)
+        )
+        if has_dates:
+            score += 1
+            signals.append("career_timeline_or_role")
+
+        bullet_lines = sum(1 for ln in text.splitlines() if re.match(r"^\s*(?:[-*•▪●]|–)\s+\S+", ln))
+        if bullet_lines >= 2:
+            score += 1
+            signals.append(f"bullets:{bullet_lines}")
+
+        exact_hits = exact_skills if exact_skills is not None else self._extract_exact_skills(text)
+        if len(exact_hits) >= 3:
+            score += 2
+            signals.append(f"exact_skills:{len(exact_hits)}")
+        elif len(exact_hits) >= 2:
+            score += 1
+            signals.append(f"exact_skills:{len(exact_hits)}")
+
+        # Require at least one strong resume anchor (heading, contact, or education) alongside score >= 3
+        has_anchor = heading_count > 0 or has_email or has_profile_url or ("education_credentials" in signals)
+        is_valid = score >= 3 and has_anchor
+        details = {
+            "signal_score": score,
+            "signals": signals,
+            "heading_count": heading_count,
+            "word_count": word_count,
+            "alpha_ratio": round(alpha_ratio, 3),
+            "exact_skills_count": len(exact_hits),
+        }
+        if not is_valid:
+            return (
+                False,
+                "This file does not look like a resume. Please upload a valid resume containing sections such as Skills, Education, Experience, or Contact Information.",
+                {**details, "reason_code": "missing_resume_signals"},
+            )
+        return True, "", details
 
     def parse_experience_years(self, text: str) -> Tuple[float, List[Tuple[float, float]]]:
         """Extract date ranges, convert to year intervals, merge overlaps, and compute total experience."""
@@ -306,7 +474,11 @@ class ResumeService:
         raw_text = self.extract_text(file_bytes, filename)
         sections = self.segment_sections(raw_text)
 
+        exact_skills = self._extract_exact_skills(raw_text)
         skills = self.extract_skills(raw_text)
+        is_valid_resume, invalid_reason, validation_details = self.validate_is_resume(
+            raw_text, sections, filename, exact_skills=exact_skills
+        )
         exp_years, intervals = self.parse_experience_years(sections["experience"] or raw_text)
         education = self.detect_education(sections["education"] or raw_text)
 
@@ -316,19 +488,24 @@ class ResumeService:
 
         # Enrich with Zoho Catalyst Zia Text Analytics (NER + Keywords) when running on Catalyst
         zia_insights = None
-        try:
-            from backend.app.services.catalyst_zia import analyze_resume_with_zia
-            zia_insights = analyze_resume_with_zia(raw_text)
-            if zia_insights and candidate_name == "Candidate" and zia_insights.get("persons"):
-                candidate_name = zia_insights["persons"][0]
-        except Exception:
-            zia_insights = None
+        if is_valid_resume:
+            try:
+                from backend.app.services.catalyst_zia import analyze_resume_with_zia
+                zia_insights = analyze_resume_with_zia(raw_text)
+                if zia_insights and candidate_name == "Candidate" and zia_insights.get("persons"):
+                    candidate_name = zia_insights["persons"][0]
+            except Exception:
+                zia_insights = None
 
         return {
             "candidate_name": candidate_name,
             "raw_text": raw_text,
             "sections": sections,
             "skills": skills,
+            "exact_skills": exact_skills,
+            "is_valid_resume": is_valid_resume,
+            "invalid_resume_reason": invalid_reason,
+            "validation_details": validation_details,
             "experience_years": exp_years,
             "experience_intervals": intervals,
             "education": education,
@@ -344,6 +521,26 @@ class ResumeService:
         pass_threshold = job_dict.get("pass_threshold", 0.65)
         skill_weights = job_dict.get("skill_weights", {})
 
+        raw_text = (parsed_resume.get("raw_text") or "").strip()
+        is_valid_doc = parsed_resume.get("is_valid_resume", True)
+        if not is_valid_doc or (parsed_resume.get("raw_text") is not None and not raw_text):
+            reason = parsed_resume.get("invalid_resume_reason") or "Uploaded document is not a valid resume."
+            return {
+                "fit_score": 0.0,
+                "status": "REJECTED",
+                "pass_threshold": pass_threshold,
+                "ml_probability": 0.0,
+                "category_scores": {
+                    "skills": 0.0,
+                    "experience": 0.0,
+                    "education": 0.0,
+                },
+                "matched_required_skills": [],
+                "missing_required_skills": list(required_skills),
+                "matched_preferred_skills": [],
+                "reasons": [reason],
+            }
+
         candidate_skills = set(parsed_resume.get("skills", []))
         candidate_exp = parsed_resume.get("experience_years", 0.0)
         candidate_edu = parsed_resume.get("education", {})
@@ -353,6 +550,7 @@ class ResumeService:
         matched_required = [s for s in required_skills if s in candidate_skills]
         missing_required = [s for s in required_skills if s not in candidate_skills]
         matched_preferred = [s for s in preferred_skills if s in candidate_skills]
+        total_matched_skills = len(matched_required) + len(matched_preferred)
 
         # Calculate weighted required coverage
         if skill_weights and any(s in skill_weights for s in required_skills):
@@ -361,12 +559,15 @@ class ResumeService:
         else:
             req_score = len(matched_required) / max(len(required_skills), 1)
 
-        pref_score = len(matched_preferred) / max(len(preferred_skills), 1) if preferred_skills else 1.0
-        skill_score = min(1.0, 0.80 * req_score + 0.20 * pref_score)
+        if total_matched_skills == 0:
+            skill_score = 0.0
+        else:
+            pref_score = len(matched_preferred) / max(len(preferred_skills), 1) if preferred_skills else 0.0
+            skill_score = min(1.0, (0.80 * req_score + 0.20 * pref_score) if preferred_skills else req_score)
 
-        # 2. Experience Score
+        # 2. Experience Score (do not award free experience points when zero role skills matched)
         if min_exp == 0:
-            exp_score = 1.0
+            exp_score = 1.0 if total_matched_skills > 0 else 0.0
         else:
             ratio = candidate_exp / float(min_exp)
             if ratio >= 1.0:
@@ -375,15 +576,17 @@ class ResumeService:
                 # Smooth penalty curve
                 exp_score = max(0.0, ratio ** 1.2)
 
-        # 3. Education Score
+        # 3. Education Score (zero when no education credentials detected)
         req_ranks = [DEGREE_RANKS.get(e.lower(), 2) for e in required_edu_levels]
         min_req_rank = min(req_ranks) if req_ranks else 2
-        if cand_edu_rank >= min_req_rank:
+        if cand_edu_rank <= 0:
+            edu_score = 0.0
+        elif cand_edu_rank >= min_req_rank:
             edu_score = 1.0
         elif cand_edu_rank == min_req_rank - 1:
             edu_score = 0.6
         else:
-            edu_score = 0.3
+            edu_score = 0.2
 
         # Combined deterministic fit: 55% skill + 25% experience + 20% education
         deterministic_fit = round(0.55 * skill_score + 0.25 * exp_score + 0.20 * edu_score, 3)
@@ -399,10 +602,10 @@ class ResumeService:
 
         status = "PASSED" if (deterministic_fit >= pass_threshold and not missing_required) else "REJECTED"
 
-        # ML Model screening prediction (with deterministic fallback)
+        # ML Model screening prediction (with deterministic fallback; never award nonzero prob on zero fit)
         ml_probability = deterministic_fit
         model = self.get_screening_model()
-        if model is not None:
+        if model is not None and deterministic_fit > 0.0 and total_matched_skills > 0:
             try:
                 features = [
                     skill_score,

@@ -15,6 +15,7 @@ from __future__ import annotations
 import datetime
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -53,6 +54,9 @@ class StorageService:
 
         self._cached_bucket_domain: Optional[str] = None
         self._cached_discovered_buckets: List[str] = []
+        self._bucket_discovery_checked_at: float = 0.0
+        self._bucket_discovery_ttl_sec: float = 300.0
+        self._resolved_bucket_name: Optional[str] = None
         self._last_error: Optional[str] = None
         self._last_upload_key: Optional[str] = None
         self._last_upload_bytes: int = 0
@@ -81,20 +85,29 @@ class StorageService:
 
         _patch_stratus_sdk_constants()
 
-        # Discover all existing buckets in project
-        discovered_names: List[str] = []
-        try:
-            buckets = catalyst_app.stratus().list_buckets() or []
-            for b in buckets:
-                name = getattr(b, "_bucket_name", None) or (b.get_name() if hasattr(b, "get_name") else None)
-                if name:
-                    discovered_names.append(str(name).strip())
-            self._cached_discovered_buckets = list(discovered_names)
-        except Exception as exc:
-            self._last_error = f"Stratus list_buckets failed: {exc}"
-            logger.debug("Stratus list_buckets skipped/failed: %s", exc)
+        # Discover all existing buckets in project (cached with TTL to avoid hitting Zoho API on every file op)
+        now_mono = time.monotonic()
+        discovered_names: List[str] = list(self._cached_discovered_buckets)
+        cache_stale = (
+            self._bucket_discovery_checked_at == 0.0
+            or (now_mono - self._bucket_discovery_checked_at) >= self._bucket_discovery_ttl_sec
+        )
+        if cache_stale:
+            try:
+                buckets = catalyst_app.stratus().list_buckets() or []
+                discovered_names = []
+                for b in buckets:
+                    name = getattr(b, "_bucket_name", None) or (b.get_name() if hasattr(b, "get_name") else None)
+                    if name:
+                        discovered_names.append(str(name).strip())
+                self._cached_discovered_buckets = list(discovered_names)
+                self._bucket_discovery_checked_at = now_mono
+            except Exception as exc:
+                self._bucket_discovery_checked_at = now_mono - (self._bucket_discovery_ttl_sec - 60.0)
+                self._last_error = f"Stratus list_buckets failed: {exc}"
+                logger.debug("Stratus list_buckets skipped/failed: %s", exc)
 
-        bucket_name = self._bucket_name()
+        bucket_name = self._resolved_bucket_name or self._bucket_name()
         # Prefer configured bucket if present, or first existing bucket
         if bucket_name and bucket_name in discovered_names:
             pass
@@ -105,9 +118,10 @@ class StorageService:
         elif not bucket_name:
             bucket_name = "pluto-storage"
             self.stratus_bucket = bucket_name
+        self._resolved_bucket_name = bucket_name
 
         # Attempt to auto-create bucket if none exists (skip if Stratus requires first-time Console session)
-        if bucket_name not in discovered_names and not getattr(self, "_stratus_first_session_blocked", False):
+        if cache_stale and bucket_name not in discovered_names and not getattr(self, "_stratus_first_session_blocked", False):
             try:
                 from zcatalyst_sdk._constants import CredentialUser, RequestMethod
                 catalyst_app.stratus()._requester.request(
@@ -152,8 +166,10 @@ class StorageService:
         return bool(self._endpoint() and self._bucket_name() and self._access_key())
 
     def reset_stratus_probe(self) -> None:
-        """Reset cached 405 block state so an admin check can re-probe Stratus availability."""
+        """Reset cached 405 block state and bucket discovery cache so an admin check can re-probe Stratus."""
         self._stratus_first_session_blocked = False
+        self._bucket_discovery_checked_at = 0.0
+        self._resolved_bucket_name = None
 
     def is_sdk_stratus_enabled(self) -> bool:
         """Return True if native Catalyst SDK Stratus bucket is configured and reachable."""

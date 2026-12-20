@@ -195,6 +195,16 @@ def upload_and_parse_resume(
         file_bytes=file_bytes,
     )
 
+    # Parse and verify genuine resume content BEFORE persisting file to disk or Stratus
+    parsed = resume_service.parse_resume(file_bytes, clean_name)
+    if not parsed.get("is_valid_resume", True):
+        raise AppError(
+            status_code=400,
+            code="invalid_resume_document",
+            message=parsed.get("invalid_resume_reason") or "Uploaded file does not appear to be a valid resume.",
+            details=parsed.get("validation_details"),
+        )
+
     storage_dir = _resume_storage_dir().resolve()
     storage_key = f"res_{uuid.uuid4().hex}{ext}"
     dest = (storage_dir / storage_key).resolve()
@@ -209,12 +219,6 @@ def upload_and_parse_resume(
     except Exception:
         pass
     sha256_hex = hashlib.sha256(file_bytes).hexdigest()
-
-    try:
-        parsed = resume_service.parse_resume(file_bytes, clean_name)
-    except Exception:
-        dest.unlink(missing_ok=True)
-        raise
 
     now = utcnow_naive()
     res = Resume(

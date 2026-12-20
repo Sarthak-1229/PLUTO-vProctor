@@ -149,8 +149,23 @@ def _restore_sqlite_from_stratus(*, force_replace: bool = False) -> bool:
             except Exception:
                 pass
 
-        engine.dispose()
-        tmp_path.replace(db_path)
+        # Safely copy cloud snapshot into live SQLite database using online backup API
+        # (prevents unlinking/replacing an open inode while FastAPI request sessions hold FDs).
+        if db_path.exists() and db_path.stat().st_size > 0:
+            src_conn = sqlite3.connect(str(tmp_path), timeout=10.0)
+            dst_conn = sqlite3.connect(str(db_path), timeout=10.0)
+            try:
+                with dst_conn:
+                    src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+                src_conn.close()
+            tmp_path.unlink(missing_ok=True)
+        else:
+            from backend.app.db.database import engine
+            engine.dispose()
+            tmp_path.replace(db_path)
+
         _STRATUS_RESTORED_OK = True
         logger.info("Restored SQLite database snapshot from %s (%d bytes).", source, len(raw_bytes))
         return True
@@ -403,7 +418,11 @@ def _seed_questions(db) -> int:
 
 
 def _seed_default_users(db) -> int:
-    """Idempotently seed guaranteed administrator and candidate accounts for production and demo use."""
+    """Seed demo accounts ONLY in local development (never weak default passwords on staging/production)."""
+    is_hosted = bool(os.environ.get("X_ZOHO_CATALYST_LISTEN_PORT"))
+    if is_hosted or settings.ENVIRONMENT.strip().lower() != "development":
+        return 0
+
     from backend.app.db.models import User, CandidateProfile
     from backend.app.services.security_service import hash_password, normalize_email
 
