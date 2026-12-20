@@ -1,11 +1,27 @@
 import React, { useEffect, useState } from 'react'
-import { Compass, Sparkles, ArrowRight, RefreshCw } from 'lucide-react'
+import {
+  Compass,
+  Sparkles,
+  ArrowRight,
+  RefreshCw,
+  ExternalLink,
+  Globe,
+  Search,
+  MapPin,
+  Briefcase,
+} from 'lucide-react'
 import { authFetch } from '../utils/authClient'
 
 export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
+  const [activeTab, setActiveTab] = useState('matched') // 'matched' | 'live'
   const [data, setData] = useState(null)
+  const [liveData, setLiveData] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [loadingLive, setLoadingLive] = useState(false)
   const [error, setError] = useState('')
+  const [liveQuery, setLiveQuery] = useState('')
+  const [liveSource, setLiveSource] = useState('all')
+  const [liveWorkMode, setLiveWorkMode] = useState('all')
 
   const loadRecommendations = async () => {
     setLoading(true)
@@ -22,118 +38,353 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
     }
   }
 
+  const loadLiveJobs = async (forceRefresh = false, qVal = liveQuery, srcVal = liveSource, modeVal = liveWorkMode) => {
+    setLoadingLive(true)
+    setError('')
+    try {
+      const params = new URLSearchParams()
+      if (qVal.trim()) params.set('q', qVal.trim())
+      if (srcVal !== 'all') params.set('source', srcVal)
+      if (modeVal !== 'all') params.set('work_mode', modeVal)
+      if (forceRefresh) params.set('refresh', 'true')
+      const res = await authFetch(`/api/jobs/live?${params.toString()}`)
+      const body = await res.json()
+      if (!res.ok) throw new Error(body.detail || 'Could not fetch live job postings.')
+      setLiveData(body)
+    } catch (err) {
+      setError(err.message || 'Live jobs fetch error.')
+    } finally {
+      setLoadingLive(false)
+    }
+  }
+
   useEffect(() => {
     loadRecommendations()
+    loadLiveJobs(false)
   }, [])
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
+    <div className="max-w-6xl mx-auto space-y-6">
       <div className="bg-white border-[3px] border-black rounded-3xl p-6 sm:p-8 shadow-[6px_6px_0px_0px_#000] space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b-2 border-black pb-4">
           <div>
             <h1 className="text-2xl font-black uppercase text-black flex items-center space-x-2">
               <Compass className="w-6 h-6 stroke-[2.5]" />
-              <span>Personalized Job Recommendations</span>
+              <span>Job Roles & Live Open Positions</span>
             </h1>
             <p className="text-xs font-bold text-slate-600">
-              Matched immediately from your uploaded resume, manual profile skills, or both — no prior interview needed.
+              Matched from your resume/profile plus live postings fetched from open public job APIs and India platform search links.
             </p>
           </div>
           <div className="flex items-center space-x-2">
             <button
               type="button"
               onClick={() => onNavigate('/profile')}
-              className="px-3 py-2 rounded-xl bg-[#F4F0EA] border-2 border-black text-xs font-black uppercase"
+              className="px-3 py-2 rounded-xl bg-[#F4F0EA] border-2 border-black text-xs font-black uppercase hover:bg-[#FFE600]"
             >
-              Update Skills
+              Update Profile / Resume
             </button>
             <button
               type="button"
-              onClick={loadRecommendations}
+              onClick={() => (activeTab === 'matched' ? loadRecommendations() : loadLiveJobs(true))}
               className="px-3 py-2 rounded-xl bg-[#FFE600] border-2 border-black text-xs font-black uppercase flex items-center space-x-1 shadow-[2px_2px_0px_0px_#000]"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Refresh</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${(loading || loadingLive) ? 'animate-spin' : ''}`} />
+              <span>{activeTab === 'live' ? 'Refresh Live Jobs' : 'Refresh'}</span>
             </button>
           </div>
         </div>
 
-        {loading && <div className="p-6 text-xs font-black uppercase">Computing role matches...</div>}
+        {/* Tabs */}
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('matched')}
+            className={`px-4 py-2 rounded-xl border-2 border-black text-xs font-black uppercase flex items-center space-x-1.5 shadow-[2px_2px_0px_0px_#000] ${
+              activeTab === 'matched' ? 'bg-[#FFE600]' : 'bg-[#F4F0EA] hover:bg-yellow-50'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Matched Mock Roles ({data?.recommendations?.length || 0})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('live')}
+            className={`px-4 py-2 rounded-xl border-2 border-black text-xs font-black uppercase flex items-center space-x-1.5 shadow-[2px_2px_0px_0px_#000] ${
+              activeTab === 'live' ? 'bg-[#67E8F9]' : 'bg-[#F4F0EA] hover:bg-cyan-50'
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span>Live External Jobs ({liveData?.jobs?.length || 0})</span>
+          </button>
+        </div>
+
         {error && <div className="p-3 bg-[#FEE2E2] border-2 border-black rounded-xl text-xs font-bold">{error}</div>}
 
-        {data && (
+        {/* TAB 1: Personalized Role Recommendations */}
+        {activeTab === 'matched' && (
           <>
-            <div className="flex flex-wrap items-center gap-2 text-xs font-black uppercase">
-              <span className="px-3 py-1 rounded-lg bg-[#67E8F9] border-2 border-black">
-                Signal Source: {data.source_type}
-              </span>
-              <span className="px-3 py-1 rounded-lg bg-[#DCFCE7] border-2 border-black">
-                Skills Detected: {data.candidate_skills?.length || 0}
-              </span>
-              {!data.has_completed_interview && (
-                <span className="px-3 py-1 rounded-lg bg-[#FEF08A] border-2 border-black flex items-center space-x-1">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Ready Before Your First Interview</span>
-                </span>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {(data.recommendations || []).map((rec) => (
-                <div
-                  key={`${rec.target_type}_${rec.target_id}`}
-                  className="p-5 rounded-2xl border-2 border-black bg-[#F4F0EA] shadow-[4px_4px_0px_0px_#000] flex flex-col justify-between space-y-4"
-                >
-                  <div className="space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-white border border-black">
-                          {rec.company} • {rec.level}
-                        </span>
-                        <h3 className="font-black text-lg text-black mt-1">{rec.title}</h3>
-                      </div>
-                      <span className="px-2.5 py-1 rounded-xl bg-[#FFE600] border-2 border-black font-mono font-black text-sm">
-                        {rec.match_score}%
-                      </span>
-                    </div>
-                    <p className="text-xs font-bold text-slate-700">{rec.why_recommended}</p>
-                    {rec.matched_skills?.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
-                        {rec.matched_skills.map((s) => (
-                          <span key={s} className="px-2 py-0.5 rounded bg-[#DCFCE7] border border-black text-[10px] font-black uppercase">
-                            ✓ {s}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    {rec.missing_skills?.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
-                        {rec.missing_skills.slice(0, 3).map((s) => (
-                          <span key={s} className="px-2 py-0.5 rounded bg-white border border-black text-[10px] font-bold text-slate-600">
-                            + {s}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {rec.interview_job_id && onSelectJobForInterview && (
-                    <button
-                      type="button"
-                      onClick={() => onSelectJobForInterview(rec.interview_job_id)}
-                      className="w-full py-2.5 rounded-xl bg-white hover:bg-[#FFE600] border-2 border-black font-black text-xs uppercase flex items-center justify-center space-x-1 shadow-[2px_2px_0px_0px_#000]"
-                    >
-                      <span>Practice Mock Interview</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
+            {loading && <div className="p-6 text-xs font-black uppercase">Computing role matches...</div>}
+            {data && (
+              <>
+                <div className="flex flex-wrap items-center gap-2 text-xs font-black uppercase">
+                  <span className="px-3 py-1 rounded-lg bg-[#67E8F9] border-2 border-black">
+                    Signal Source: {data.source_type}
+                  </span>
+                  <span className="px-3 py-1 rounded-lg bg-[#DCFCE7] border-2 border-black">
+                    Skills Detected: {data.candidate_skills?.length || 0}
+                  </span>
+                  {!data.has_completed_interview && (
+                    <span className="px-3 py-1 rounded-lg bg-[#FEF08A] border-2 border-black flex items-center space-x-1">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Ready Before Your First Interview</span>
+                    </span>
                   )}
                 </div>
-              ))}
-            </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {(data.recommendations || []).map((rec) => (
+                    <div
+                      key={`${rec.target_type}_${rec.target_id}`}
+                      className="p-5 rounded-2xl border-2 border-black bg-[#F4F0EA] shadow-[4px_4px_0px_0px_#000] flex flex-col justify-between space-y-4"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-white border border-black">
+                              {rec.company} • {rec.level}
+                            </span>
+                            <h3 className="font-black text-lg text-black mt-1">{rec.title}</h3>
+                          </div>
+                          <span className="px-2.5 py-1 rounded-xl bg-[#FFE600] border-2 border-black font-mono font-black text-sm">
+                            {rec.match_score}%
+                          </span>
+                        </div>
+                        <p className="text-xs font-bold text-slate-700">{rec.why_recommended}</p>
+                        {rec.matched_skills?.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {rec.matched_skills.map((s) => (
+                              <span key={s} className="px-2 py-0.5 rounded bg-[#DCFCE7] border border-black text-[10px] font-black uppercase">
+                                ✓ {s}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {rec.missing_skills?.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {rec.missing_skills.slice(0, 3).map((s) => (
+                              <span key={s} className="px-2 py-0.5 rounded bg-white border border-black text-[10px] font-bold text-slate-600">
+                                + {s}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {rec.interview_job_id && onSelectJobForInterview && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectJobForInterview(rec.interview_job_id)}
+                          className="w-full py-2.5 rounded-xl bg-white hover:bg-[#FFE600] border-2 border-black font-black text-xs uppercase flex items-center justify-center space-x-1 shadow-[2px_2px_0px_0px_#000]"
+                        >
+                          <span>Practice Mock Interview</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
           </>
+        )}
+
+        {/* TAB 2: Live Open-Source Platform Jobs */}
+        {activeTab === 'live' && (
+          <div className="space-y-5">
+            {/* Search & Filters */}
+            <div className="p-3 bg-[#F4F0EA] border-2 border-black rounded-2xl flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
+                <input
+                  type="text"
+                  value={liveQuery}
+                  onChange={(e) => setLiveQuery(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && loadLiveJobs(false, liveQuery, liveSource, liveWorkMode)}
+                  placeholder="Search live roles, Python, SQL, Data Analyst..."
+                  className="w-full pl-8 pr-3 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-bold outline-none"
+                />
+              </div>
+              <select
+                value={liveSource}
+                onChange={(e) => {
+                  setLiveSource(e.target.value)
+                  loadLiveJobs(false, liveQuery, e.target.value, liveWorkMode)
+                }}
+                className="px-3 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-black uppercase outline-none"
+              >
+                <option value="all">All Open APIs</option>
+                <option value="arbeitnow">Arbeitnow</option>
+                <option value="remotive">Remotive</option>
+                <option value="jobicy">Jobicy</option>
+                <option value="themuse">The Muse</option>
+              </select>
+              <select
+                value={liveWorkMode}
+                onChange={(e) => {
+                  setLiveWorkMode(e.target.value)
+                  loadLiveJobs(false, liveQuery, liveSource, e.target.value)
+                }}
+                className="px-3 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-black uppercase outline-none"
+              >
+                <option value="all">Any Mode</option>
+                <option value="Remote">Remote</option>
+                <option value="Hybrid">Hybrid</option>
+                <option value="Onsite">Onsite</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => loadLiveJobs(false, liveQuery, liveSource, liveWorkMode)}
+                className="px-3.5 py-1.5 bg-black text-[#FFE600] border-2 border-black rounded-xl text-xs font-black uppercase"
+              >
+                Filter
+              </button>
+            </div>
+
+            {/* Direct India / Major Platform Search Links (Naukri, LinkedIn, Internshala, Wellfound) */}
+            {liveData?.external_search_links?.length > 0 && (
+              <div className="p-4 bg-[#FEF9C3] border-2 border-black rounded-2xl space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-black uppercase text-black">
+                    Direct Search on Major Job Portals (India & Global)
+                  </span>
+                  <span className="text-[10px] font-bold text-slate-700">
+                    Tailored to your profile skills
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {liveData.external_search_links.map((lk) => (
+                    <a
+                      key={lk.platform}
+                      href={lk.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1.5 bg-white hover:bg-[#FFE600] border-2 border-black rounded-xl text-xs font-black uppercase flex items-center space-x-1.5 shadow-[2px_2px_0px_0px_#000]"
+                    >
+                      <span>{lk.platform}</span>
+                      <span className="text-[10px] font-bold text-slate-500">({lk.region})</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {loadingLive && <div className="p-6 text-xs font-black uppercase">Fetching live postings from open job APIs...</div>}
+
+            {!loadingLive && liveData && (liveData.jobs || []).length === 0 && (
+              <div className="p-8 border-2 border-dashed border-black rounded-2xl text-center text-xs font-bold text-slate-600">
+                No cached live jobs matched your filter. Try clearing the search or click "Refresh Live Jobs".
+              </div>
+            )}
+
+            {!loadingLive && liveData && (liveData.jobs || []).length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {liveData.jobs.map((job) => (
+                  <div
+                    key={job.id}
+                    className="p-5 rounded-2xl border-2 border-black bg-[#F4F0EA] shadow-[4px_4px_0px_0px_#000] flex flex-col justify-between space-y-3"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-black text-[#FFE600]">
+                              {job.source}
+                            </span>
+                            <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-white border border-black">
+                              {job.work_mode}
+                            </span>
+                            {job.level && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#E0E7FF] border border-black">
+                                {job.level}
+                              </span>
+                            )}
+                          </div>
+                          <h3 className="font-black text-base text-black mt-1.5 leading-snug">{job.title}</h3>
+                          <p className="text-xs font-bold text-slate-700 flex flex-wrap items-center gap-2 mt-0.5">
+                            <span className="inline-flex items-center space-x-1"><Briefcase className="w-3 h-3" /><span>{job.company}</span></span>
+                            <span className="inline-flex items-center space-x-1"><MapPin className="w-3 h-3" /><span>{job.location}</span></span>
+                          </p>
+                        </div>
+                        {job.match_score !== null && job.match_score !== undefined && (
+                          <span className="px-2 py-1 rounded-xl bg-[#FFE600] border-2 border-black font-mono font-black text-xs shrink-0">
+                            {Math.round(job.match_score)}%
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[10px] font-black uppercase">
+                        <span className="px-2 py-0.5 rounded bg-[#DCFCE7] border border-black text-emerald-950">
+                          {job.openings_label || 'Open'}
+                        </span>
+                        {job.salary_text && (
+                          <span className="px-2 py-0.5 rounded bg-white border border-black">
+                            {job.salary_text}
+                          </span>
+                        )}
+                      </div>
+
+                      {job.skills?.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {job.skills.slice(0, 6).map((s) => (
+                            <span
+                              key={s}
+                              className={`px-1.5 py-0.5 rounded border border-black text-[10px] font-bold ${
+                                job.matched_skills?.includes(s) ? 'bg-[#A7F3D0] text-emerald-950 font-black' : 'bg-white text-slate-700'
+                              }`}
+                            >
+                              {s}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-300">
+                      <a
+                        href={job.apply_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex-1 py-2 px-3 rounded-xl bg-[#FFE600] hover:bg-yellow-400 border-2 border-black font-black text-[11px] uppercase flex items-center justify-center space-x-1 shadow-[2px_2px_0px_0px_#000]"
+                      >
+                        <span>Apply Externally</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      {job.interview_job_id && onSelectJobForInterview && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectJobForInterview(job.interview_job_id)}
+                          className="flex-1 py-2 px-3 rounded-xl bg-white hover:bg-[#67E8F9] border-2 border-black font-black text-[11px] uppercase flex items-center justify-center space-x-1 shadow-[2px_2px_0px_0px_#000]"
+                        >
+                          <span>Mock Interview</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {liveData?.compliance_note && (
+              <p className="text-[10px] font-bold text-slate-500 text-center pt-1">
+                {liveData.compliance_note}
+              </p>
+            )}
+          </div>
         )}
       </div>
     </div>
   )
 }
-

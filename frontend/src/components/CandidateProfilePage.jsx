@@ -20,10 +20,12 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
 
-  // Resume Upload State
+  // Resume Upload / Replace State
   const [uploadingResume, setUploadingResume] = useState(false)
+  const [activeResume, setActiveResume] = useState(null)
   const [uploadedResumeInfo, setUploadedResumeInfo] = useState(null)
   const [resumeNotice, setResumeNotice] = useState('')
+  const isOnboarding = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('onboarding') === '1'
 
   // Job Recommendations State
   const [recommendationsData, setRecommendationsData] = useState(null)
@@ -63,7 +65,9 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
     authFetch('/api/candidate/profile')
       .then((res) => res.json())
       .then((data) => {
-        if (!active || !data.profile) return
+        if (!active) return
+        if (data.active_resume) setActiveResume(data.active_resume)
+        if (!data.profile) return
         const p = data.profile
         setForm({
           full_name: p.full_name || '',
@@ -92,53 +96,83 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
     }
   }, [])
 
-  const handleResumeUpload = async (e) => {
+  const handleResumeUpload = async (e, forceReplace = false) => {
     const file = e.target.files?.[0]
     if (!file) return
+    const isReplacing = Boolean(forceReplace || activeResume)
     setUploadingResume(true)
     setResumeNotice('')
+    setMessage('')
     setError('')
     try {
       const fd = new FormData()
       fd.append('file', file)
-      const res = await authFetch('/api/resumes/upload', {
+      const endpoint = isReplacing ? '/api/resumes/replace' : '/api/resumes/upload'
+      const res = await authFetch(endpoint, {
         method: 'POST',
         body: fd,
       })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.detail || 'Resume upload failed.')
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data?.error?.message || data?.detail || 'Resume upload failed.')
+      }
 
       const eff = data.resume_profile?.effective_data || {}
+      const contact = eff.contact || {}
       const extractedSkills = eff.skills || []
       const extractedExp = Number(eff.experience_years || 0)
       const extractedDegree = eff.education?.degree || ''
       const candidateName = eff.candidate_name || ''
 
-      // Auto-populate form fields from parsed resume
+      // Populate editable form fields from parsed resume (replace cleanly when replacing resume)
       setForm((prev) => {
         const existingSkills = prev.skillsText
           ? prev.skillsText.split(',').map((s) => s.trim()).filter(Boolean)
           : []
-        const mergedSkills = Array.from(new Set([...existingSkills, ...extractedSkills]))
+        const nextSkills = isReplacing
+          ? extractedSkills
+          : Array.from(new Set([...existingSkills, ...extractedSkills]))
 
         return {
           ...prev,
           full_name: prev.full_name || candidateName,
-          skillsText: mergedSkills.join(', '),
-          experience_years: prev.experience_years > 0 ? prev.experience_years : extractedExp,
+          headline: isReplacing ? (contact.headline || prev.headline) : (prev.headline || contact.headline || ''),
+          phone: isReplacing ? (contact.phone || prev.phone) : (prev.phone || contact.phone || ''),
+          location: isReplacing ? (contact.location || prev.location) : (prev.location || contact.location || ''),
+          skillsText: nextSkills.join(', '),
+          experience_years: isReplacing ? extractedExp : (prev.experience_years > 0 ? prev.experience_years : extractedExp),
           education_level: extractedDegree && extractedDegree !== 'None' ? extractedDegree : prev.education_level,
+          githubUrl: isReplacing ? (contact.github || prev.githubUrl) : (prev.githubUrl || contact.github || ''),
+          linkedinUrl: isReplacing ? (contact.linkedin || prev.linkedinUrl) : (prev.linkedinUrl || contact.linkedin || ''),
+          bio: isReplacing ? (contact.bio || prev.bio) : (prev.bio || contact.bio || ''),
         }
       })
+
+      if (data.resume) {
+        setActiveResume({
+          id: data.resume.id,
+          original_filename: data.resume.original_filename,
+          file_size_bytes: data.resume.file_size_bytes,
+          created_at: data.resume.created_at,
+          skills_count: extractedSkills.length,
+          experience_years: extractedExp,
+          degree: extractedDegree,
+          confirmed_by_user: false,
+        })
+      }
 
       setUploadedResumeInfo({
         filename: file.name,
         skillsCount: extractedSkills.length,
         experienceYears: extractedExp,
         degree: extractedDegree,
+        replaced: isReplacing,
       })
 
       setResumeNotice(
-        `Resume "${file.name}" uploaded and parsed cleanly. Extracted ${extractedSkills.length} skills, education level, and experience into your profile.`
+        isReplacing
+          ? `Active resume replaced with "${file.name}" in the database. Review or edit the refreshed profile fields below and click Save.`
+          : `Resume "${file.name}" uploaded and parsed cleanly. Review or edit any auto-filled field below, then click Save Profile.`
       )
 
       // Refresh job recommendations immediately reflecting parsed resume
@@ -147,7 +181,6 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
       setError(err.message || 'Resume upload failed.')
     } finally {
       setUploadingResume(false)
-      // reset file input
       e.target.value = ''
     }
   }
@@ -237,32 +270,77 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
         </div>}
         {error && <div className="mb-4 p-3 bg-[#FEE2E2] border-2 border-black rounded-xl text-xs font-bold text-black">{error}</div>}
 
-        {/* 2. Upload Resume Section */}
+        {(isOnboarding && !activeResume) && (
+          <div className="mb-6 p-4 bg-[#FFE600] border-[3px] border-black rounded-2xl shadow-[4px_4px_0px_0px_#000] space-y-1">
+            <h2 className="text-sm font-black uppercase text-black">
+              Welcome! Step 1: Upload Your Resume to Build Your Profile
+            </h2>
+            <p className="text-xs font-bold text-black/80">
+              Upload your PDF, DOCX, or TXT resume below. We auto-fill your skills, experience, education, and contact links — edit anything before saving to the database.
+            </p>
+          </div>
+        )}
+
+        {/* 2. Upload / Replace Resume Section */}
         <div className="mb-8 p-5 bg-[#F4F0EA] border-2 border-black rounded-2xl shadow-[4px_4px_0px_0px_#000] space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center space-x-2">
               <Upload className="w-5 h-5 text-black stroke-[2.5]" />
-              <h3 className="font-black text-sm uppercase text-black">Upload Resume to Auto-Fill Profile & Recommendations</h3>
+              <h3 className="font-black text-sm uppercase text-black">
+                {activeResume ? 'Active Resume & Replace Flow' : 'Upload Resume to Auto-Fill Profile & Recommendations'}
+              </h3>
             </div>
             <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-white border border-black">
               PDF, DOCX, TXT (Max 5MB)
             </span>
           </div>
+
+          {activeResume && (
+            <div className="p-3 bg-white border-2 border-black rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 font-bold">
+                <FileText className="w-4 h-4 text-black shrink-0" />
+                <span className="font-black text-black">{activeResume.original_filename}</span>
+                {activeResume.file_size_bytes ? (
+                  <span className="text-slate-500">({Math.max(1, Math.round(activeResume.file_size_bytes / 1024))} KB)</span>
+                ) : null}
+                <span className="px-2 py-0.5 bg-[#DCFCE7] border border-black rounded text-[10px] font-black uppercase text-emerald-900">
+                  {activeResume.skills_count || 0} Skills
+                </span>
+                {activeResume.degree && activeResume.degree !== 'None' && (
+                  <span className="px-2 py-0.5 bg-[#FEF08A] border border-black rounded text-[10px] font-black uppercase text-amber-900">
+                    {activeResume.degree}
+                  </span>
+                )}
+              </div>
+              <span className="text-[10px] font-mono text-slate-500">
+                Stored in DB{activeResume.created_at ? ` • ${new Date(activeResume.created_at).toLocaleDateString()}` : ''}
+              </span>
+            </div>
+          )}
+
           <p className="text-xs font-bold text-slate-700">
-            Our multithreaded parser extracts your technical skills, experience intervals, and education to automatically recommend matching job roles.
+            {activeResume
+              ? 'Gained new skills or experience? Replace your resume to re-parse all profile fields and overwrite the old resume cleanly in the database.'
+              : 'Our parser extracts your technical skills, experience intervals, education, and contact links to automatically populate your editable profile.'}
           </p>
 
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <label className={`px-4 py-2.5 rounded-xl border-2 border-black font-black text-xs uppercase cursor-pointer shadow-[2px_2px_0px_0px_#000] inline-flex items-center space-x-2 ${
-              uploadingResume ? 'bg-slate-300 cursor-not-allowed' : 'bg-[#67E8F9] hover:bg-[#22D3EE]'
+              uploadingResume ? 'bg-slate-300 cursor-not-allowed' : (activeResume ? 'bg-[#FFE600] hover:bg-yellow-400' : 'bg-[#67E8F9] hover:bg-[#22D3EE]')
             }`}>
               <Upload className="w-4 h-4 stroke-[2.5]" />
-              <span>{uploadingResume ? 'Analyzing Resume...' : 'Choose Resume File'}</span>
+              <span>
+                {uploadingResume
+                  ? 'Analyzing Resume...'
+                  : activeResume
+                  ? 'Replace Resume & Re-Parse'
+                  : 'Choose Resume File'}
+              </span>
               <input
                 type="file"
                 accept=".pdf,.docx,.txt"
                 disabled={uploadingResume}
-                onChange={handleResumeUpload}
+                onChange={(e) => handleResumeUpload(e, Boolean(activeResume))}
                 className="hidden"
               />
             </label>
@@ -270,12 +348,12 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
             {uploadedResumeInfo && (
               <div className="flex flex-wrap items-center gap-2 text-xs font-black">
                 <span className="px-2.5 py-1 bg-white border border-black rounded-lg">
-                  {uploadedResumeInfo.filename}
+                  {uploadedResumeInfo.replaced ? 'Replaced: ' : ''}{uploadedResumeInfo.filename}
                 </span>
                 <span className="px-2.5 py-1 bg-[#DCFCE7] border border-black rounded-lg text-emerald-800">
                   {uploadedResumeInfo.skillsCount} Skills Parsed
                 </span>
-                {uploadedResumeInfo.degree && (
+                {uploadedResumeInfo.degree && uploadedResumeInfo.degree !== 'None' && (
                   <span className="px-2.5 py-1 bg-[#FEF08A] border border-black rounded-lg text-amber-900">
                     {uploadedResumeInfo.degree}
                   </span>

@@ -102,9 +102,32 @@ def get_candidate_profile(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Return the authenticated candidate's persisted account profile."""
+    """Return the authenticated candidate's persisted account profile and active resume metadata."""
+    from backend.app.db.models import Resume, ResumeProfile
+
     prof = _get_or_create_profile(db, current_user)
-    return {"profile": _serialize_profile(current_user, prof)}
+    active_res = (
+        db.query(Resume)
+        .filter(Resume.user_id == current_user.id, Resume.is_active.is_(True))
+        .order_by(Resume.created_at.desc())
+        .first()
+    )
+    active_resume_info = None
+    if active_res is not None:
+        rp = db.query(ResumeProfile).filter(ResumeProfile.resume_id == active_res.id).first()
+        eff = {**(rp.extracted_data_json or {}), **(rp.edited_data_json or {})} if rp else {}
+        active_resume_info = {
+            "id": active_res.id,
+            "original_filename": active_res.original_filename,
+            "file_size_bytes": active_res.file_size_bytes,
+            "mime_type": active_res.mime_type,
+            "created_at": active_res.created_at.isoformat() if active_res.created_at else None,
+            "skills_count": len(eff.get("skills") or []),
+            "experience_years": float(eff.get("experience_years") or 0.0),
+            "degree": (eff.get("education") or {}).get("degree") if isinstance(eff.get("education"), dict) else None,
+            "confirmed_by_user": bool(rp.confirmed_by_user) if rp else False,
+        }
+    return {"profile": _serialize_profile(current_user, prof), "active_resume": active_resume_info}
 
 
 @router.put("/profile")

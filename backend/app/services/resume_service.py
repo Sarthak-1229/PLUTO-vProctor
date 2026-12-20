@@ -469,8 +469,59 @@ class ResumeService:
             "fields": fields,
         }
 
+    def extract_contact_and_links(self, text: str, sections: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        """Extract email, phone, GitHub/LinkedIn links, location hint, headline, and summary excerpt."""
+        email_m = re.search(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", text)
+        phone_m = re.search(
+            r"(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}|\d{5}[\s.-]?\d{5})",
+            text,
+        )
+        github_m = re.search(r"(?:https?://)?(?:www\.)?github\.com/[A-Za-z0-9_.-]+", text, re.IGNORECASE)
+        linkedin_m = re.search(r"(?:https?://)?(?:www\.)?linkedin\.com/in/[A-Za-z0-9_.-]+", text, re.IGNORECASE)
+
+        def _norm_url(raw: Optional[str]) -> str:
+            if not raw:
+                return ""
+            val = raw.strip().rstrip(".,;)")
+            return val if val.lower().startswith("http") else f"https://{val}"
+
+        summary_text = ((sections or {}).get("summary") or "").strip()
+        summary_lines = [ln.strip() for ln in summary_text.splitlines() if ln.strip() and "@" not in ln]
+        bio = " ".join(summary_lines)[:600]
+
+        location_hint = ""
+        loc_m = re.search(
+            r"\b(Pune|Mumbai|Bengaluru|Bangalore|Hyderabad|Delhi|New Delhi|Noida|Gurugram|Gurgaon|"
+            r"Chennai|Kolkata|Ahmedabad|Jaipur|Remote|India|London|Berlin|San Francisco|New York)\b",
+            text,
+            re.IGNORECASE,
+        )
+        if loc_m:
+            location_hint = loc_m.group(1)
+
+        headline = ""
+        role_m = re.search(
+            r"\b((?:Senior|Junior|Associate|Graduate|Full[\s-]?Stack|Backend|Frontend|Data|Cloud|DevOps|"
+            r"Machine Learning|ML|AI|Cyber[\s-]?Security|Software|QA)\s+"
+            r"(?:Developer|Engineer|Analyst|Scientist|Architect|Tester|Intern|Associate))\b",
+            text,
+            re.IGNORECASE,
+        )
+        if role_m:
+            headline = re.sub(r"\s+", " ", role_m.group(1)).strip().title()
+
+        return {
+            "email": email_m.group(0) if email_m else "",
+            "phone": phone_m.group(0).strip() if phone_m else "",
+            "github": _norm_url(github_m.group(0)) if github_m else "",
+            "linkedin": _norm_url(linkedin_m.group(0)) if linkedin_m else "",
+            "location": location_hint,
+            "headline": headline,
+            "bio": bio,
+        }
+
     def parse_resume(self, file_bytes: bytes, filename: str) -> Dict[str, Any]:
-        """Parse raw resume file into structured sections, skills, experience, and education."""
+        """Parse raw resume file into structured sections, skills, experience, education, and contact info."""
         raw_text = self.extract_text(file_bytes, filename)
         sections = self.segment_sections(raw_text)
 
@@ -481,6 +532,7 @@ class ResumeService:
         )
         exp_years, intervals = self.parse_experience_years(sections["experience"] or raw_text)
         education = self.detect_education(sections["education"] or raw_text)
+        contact = self.extract_contact_and_links(raw_text, sections)
 
         # Extract name heuristic (first line or first non-empty string in summary)
         lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
@@ -509,6 +561,7 @@ class ResumeService:
             "experience_years": exp_years,
             "experience_intervals": intervals,
             "education": education,
+            "contact": contact,
             "zia_insights": zia_insights,
         }
 

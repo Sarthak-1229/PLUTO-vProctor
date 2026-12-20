@@ -187,15 +187,20 @@ def upload_and_parse_resume(
     content_type: Optional[str],
     file_bytes: bytes,
     ip_address: Optional[str] = None,
+    replace_existing: bool = False,
 ) -> Dict[str, Any]:
-    """Validate, store privately under random UUID key, parse, and record editable ResumeProfile."""
+    """Validate, store privately under random UUID key, parse, and record editable ResumeProfile.
+
+    When `replace_existing=True`, removes previous active resume file(s) and DB records for this
+    user and rebuilds `CandidateProfile` cleanly from the newly uploaded resume.
+    """
     clean_name, ext, resolved_mime = _validate_and_inspect_upload(
         filename=filename,
         content_type=content_type,
         file_bytes=file_bytes,
     )
 
-    # Parse and verify genuine resume content BEFORE persisting file to disk or Stratus
+    # Parse and verify genuine resume content BEFORE touching disk, Stratus, or existing resume rows
     parsed = resume_service.parse_resume(file_bytes, clean_name)
     if not parsed.get("is_valid_resume", True):
         raise AppError(
@@ -212,13 +217,30 @@ def upload_and_parse_resume(
         raise AppError(status_code=400, code="invalid_storage_target", message="Invalid storage key.")
 
     dest.write_bytes(file_bytes)
+    from backend.app.services.storage_service import storage_service
     try:
-        from backend.app.services.storage_service import storage_service
         if storage_service.is_stratus_enabled():
             storage_service.upload_raw_bytes(f"resumes/{storage_key}", file_bytes, content_type=resolved_mime)
     except Exception:
         pass
     sha256_hex = hashlib.sha256(file_bytes).hexdigest()
+
+    # If replacing, purge previous resume records + files cleanly AFTER new file is validated & saved
+    replaced_count = 0
+    if replace_existing:
+        old_resumes = db.query(Resume).filter(Resume.user_id == user.id).all()
+        for old_res in old_resumes:
+            try:
+                storage_service.delete_file("resumes", old_res.storage_key)
+                old_disk = storage_dir / old_res.storage_key
+                if old_disk.exists():
+                    old_disk.unlink(missing_ok=True)
+            except Exception:
+                pass
+            db.query(ResumeProfile).filter(ResumeProfile.resume_id == old_res.id).delete()
+            db.delete(old_res)
+            replaced_count += 1
+        db.flush()
 
     now = utcnow_naive()
     res = Resume(
@@ -237,12 +259,14 @@ def upload_and_parse_resume(
     db.add(res)
     db.flush()
 
+    contact = parsed.get("contact") or {}
     extracted_summary = {
         "candidate_name": parsed.get("candidate_name") or user.full_name,
         "skills": parsed.get("skills", []),
         "experience_years": float(parsed.get("experience_years", 0.0)),
         "experience_intervals": parsed.get("experience_intervals", []),
         "education": parsed.get("education", {"degree": "None", "rank": 0, "fields": []}),
+        "contact": contact,
         "sections": {k: str(v)[:1000] for k, v in (parsed.get("sections") or {}).items()},
     }
     rp = ResumeProfile(
@@ -258,44 +282,85 @@ def upload_and_parse_resume(
     )
     db.add(rp)
 
-    # Automatically synchronize parsed signals to CandidateProfile
+    # Synchronize parsed signals (skills, experience, education, contact, bio, headline) to CandidateProfile
     from backend.app.db.models import CandidateProfile
+    edu_obj = parsed.get("education") if isinstance(parsed.get("education"), dict) else {}
+    edu_deg = edu_obj.get("degree")
+    new_skills = list(parsed.get("skills", []))
+    new_exp = float(parsed.get("experience_years", 0.0))
+    portfolio = {
+        **({"github": contact["github"]} if contact.get("github") else {}),
+        **({"linkedin": contact["linkedin"]} if contact.get("linkedin") else {}),
+    }
+
     cprof = db.query(CandidateProfile).filter(CandidateProfile.user_id == user.id).first()
     if cprof is None:
-        edu_deg = parsed.get("education", {}).get("degree") if isinstance(parsed.get("education"), dict) else None
         cprof = CandidateProfile(
             id=f"cprof_{uuid.uuid4().hex[:16]}",
             user_id=user.id,
-            experience_years=float(parsed.get("experience_years", 0.0)),
-            technical_skills_json=list(parsed.get("skills", [])),
-            preferred_roles_json=[],
+            headline=contact.get("headline") or None,
+            phone=contact.get("phone") or None,
+            location=contact.get("location") or None,
+            bio=contact.get("bio") or None,
+            experience_years=new_exp,
+            technical_skills_json=new_skills,
+            preferred_roles_json=[contact["headline"]] if contact.get("headline") else [],
             education_level=edu_deg if edu_deg and edu_deg != "None" else None,
-            profile_completed=bool(parsed.get("skills")),
+            portfolio_links_json=portfolio,
+            profile_completed=bool(new_skills),
             created_at=now,
             updated_at=now,
         )
         db.add(cprof)
     else:
-        existing_skills = list(cprof.technical_skills_json or [])
-        merged_skills = list(dict.fromkeys(existing_skills + list(parsed.get("skills", []))))
-        cprof.technical_skills_json = merged_skills
-        if not cprof.experience_years or float(cprof.experience_years) == 0.0:
-            cprof.experience_years = float(parsed.get("experience_years", 0.0))
-        if not cprof.education_level and isinstance(parsed.get("education"), dict):
-            deg = parsed.get("education", {}).get("degree")
-            if deg and deg != "None":
-                cprof.education_level = deg
+        if replace_existing:
+            cprof.technical_skills_json = new_skills
+            cprof.experience_years = new_exp
+            if edu_deg and edu_deg != "None":
+                cprof.education_level = edu_deg
+            if contact.get("phone"):
+                cprof.phone = contact["phone"]
+            if contact.get("location"):
+                cprof.location = contact["location"]
+            if contact.get("headline"):
+                cprof.headline = contact["headline"]
+            if contact.get("bio"):
+                cprof.bio = contact["bio"]
+            if portfolio:
+                cprof.portfolio_links_json = {**(cprof.portfolio_links_json or {}), **portfolio}
+        else:
+            existing_skills = list(cprof.technical_skills_json or [])
+            cprof.technical_skills_json = list(dict.fromkeys(existing_skills + new_skills))
+            if not cprof.experience_years or float(cprof.experience_years) == 0.0:
+                cprof.experience_years = new_exp
+            if not cprof.education_level and edu_deg and edu_deg != "None":
+                cprof.education_level = edu_deg
+            if not cprof.phone and contact.get("phone"):
+                cprof.phone = contact["phone"]
+            if not cprof.location and contact.get("location"):
+                cprof.location = contact["location"]
+            if not cprof.headline and contact.get("headline"):
+                cprof.headline = contact["headline"]
+            if not cprof.bio and contact.get("bio"):
+                cprof.bio = contact["bio"]
+            if portfolio:
+                cprof.portfolio_links_json = {**portfolio, **(cprof.portfolio_links_json or {})}
         cprof.profile_completed = bool(cprof.technical_skills_json)
         cprof.updated_at = now
 
     record_audit_event(
         db,
-        action="resume.uploaded",
+        action="resume.replaced" if replace_existing else "resume.uploaded",
         resource_type="resume",
         resource_id=res.id,
         actor_user_id=user.id,
         actor_role=user.role,
-        details={"original_filename": clean_name, "mime_type": resolved_mime, "size_bytes": len(file_bytes)},
+        details={
+            "original_filename": clean_name,
+            "mime_type": resolved_mime,
+            "size_bytes": len(file_bytes),
+            "replaced_count": replaced_count,
+        },
         ip_address=ip_address,
     )
     db.commit()
@@ -303,7 +368,31 @@ def upload_and_parse_resume(
     from backend.app.db.bootstrap import schedule_stratus_sync
     schedule_stratus_sync(force=True)
 
-    return serialize_resume_bundle(res, rp)
+    bundle = serialize_resume_bundle(res, rp)
+    bundle["replaced"] = replace_existing
+    bundle["replaced_count"] = replaced_count
+    return bundle
+
+
+def replace_active_resume(
+    db: Session,
+    *,
+    user: User,
+    filename: str,
+    content_type: Optional[str],
+    file_bytes: bytes,
+    ip_address: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Validate, re-parse, and atomically replace the user's existing resume in DB and storage."""
+    return upload_and_parse_resume(
+        db,
+        user=user,
+        filename=filename,
+        content_type=content_type,
+        file_bytes=file_bytes,
+        ip_address=ip_address,
+        replace_existing=True,
+    )
 
 
 def list_user_resumes(db: Session, user_id: str) -> List[Dict[str, Any]]:

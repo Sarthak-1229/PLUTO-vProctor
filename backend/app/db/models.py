@@ -462,3 +462,27 @@ class RoomEvent(Base):
     created_at = Column(DateTime, nullable=False, default=_utcnow_naive, index=True)
 
     room = relationship("InterviewRoom", back_populates="events")
+
+
+class ExternalJobPosting(Base):
+    """Cached live job postings fetched from free public/open-source job board APIs."""
+    __tablename__ = "external_job_postings"
+
+    id = Column(String(96), primary_key=True)
+    source = Column(String(40), nullable=False, index=True)  # arbeitnow, remotive, jobicy, themuse
+    external_id = Column(String(128), nullable=False, index=True)
+    title = Column(String(255), nullable=False, index=True)
+    company = Column(String(255), nullable=False, default="Unknown")
+    location = Column(String(255), nullable=False, default="Remote")
+    work_mode = Column(String(32), nullable=False, default="Remote")  # Remote | Onsite | Hybrid
+    category = Column(String(128), nullable=True)
+    level = Column(String(64), nullable=True)
+    openings_count = Column(Integer, nullable=True)  # Nullable: never fabricate if source omits
+    salary_text = Column(String(128), nullable=True)
+    skills_json = Column(JSON, nullable=False, default=list)
+    apply_url = Column(String(1024), nullable=False)
+    description_excerpt = Column(Text, nullable=True)
+    mapped_job_id = Column(String(64), nullable=True)
+    published_at = Column(String(64), nullable=True)
+    fetched_at = Column(DateTime, nullable=False, default=_utcnow_naive, index=True)
+    is_active = Column(Boolean, nullable=False, default=True, index=True)

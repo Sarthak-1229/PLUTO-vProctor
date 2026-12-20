@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 from backend.app.algorithms.trie import Trie
 from backend.app.db.database import get_db
 from backend.app.db.models import Company, Job, User
-from backend.app.services.authorization import get_current_user
+from backend.app.services.authorization import get_current_user, get_user_when_auth_enabled
+from backend.app.services.external_jobs_service import get_live_external_jobs, refresh_external_jobs
 from backend.app.services.job_recommendation_service import compute_recommendations_for_user
 
 router = APIRouter(prefix="/api/jobs", tags=["Jobs"])
@@ -143,6 +144,42 @@ def get_job_recommendations(
 ):
     """Return personalized job & role-template recommendations without requiring prior interviews."""
     return compute_recommendations_for_user(db, current_user, limit=limit)
+
+
+@router.get("/live", response_model=Dict[str, Any])
+def list_live_external_jobs(
+    q: str = Query(default=""),
+    source: str = Query(default="all"),
+    work_mode: str = Query(default="all"),
+    limit: int = Query(default=40, ge=1, le=100),
+    refresh: bool = Query(default=False),
+    current_user: Optional[User] = Depends(get_user_when_auth_enabled),
+    db: Session = Depends(get_db),
+):
+    """Return live jobs fetched from open/public APIs (Arbeitnow, Remotive, Jobicy, The Muse) + platform search links."""
+    cand_skills: List[str] = []
+    if current_user is not None:
+        from backend.app.db.models import CandidateProfile
+        prof = db.query(CandidateProfile).filter(CandidateProfile.user_id == current_user.id).first()
+        if prof and prof.technical_skills_json:
+            cand_skills = list(prof.technical_skills_json)
+    return get_live_external_jobs(
+        db,
+        query=q,
+        source=source,
+        work_mode=work_mode,
+        limit=limit,
+        force_refresh=refresh,
+        candidate_skills=cand_skills,
+    )
+
+
+@router.post("/live/refresh", response_model=Dict[str, Any])
+def refresh_live_external_jobs(
+    db: Session = Depends(get_db),
+):
+    """Force-refresh cached live postings from free public job board APIs."""
+    return refresh_external_jobs(db)
 
 
 @router.get("/{job_id}", response_model=Dict[str, Any])

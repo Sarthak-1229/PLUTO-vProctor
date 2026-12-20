@@ -654,7 +654,7 @@ function MainApp() {
                   try { window.localStorage.setItem('pluto_user', JSON.stringify(user)) } catch {}
                 }
                 if (authMode === 'register') {
-                  navigate('/profile')
+                  navigate('/profile?onboarding=1')
                 } else {
                   navigate(user.role === 'admin' || user.role === 'super_admin' ? '/admin' : '/')
                 }

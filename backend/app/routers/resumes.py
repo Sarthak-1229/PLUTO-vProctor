@@ -16,6 +16,7 @@ from backend.app.services.resume_profile_service import (
     delete_resume_completely,
     get_resume_for_user,
     list_user_resumes,
+    replace_active_resume,
     update_resume_profile_fields,
     upload_and_parse_resume,
 )
@@ -46,12 +47,33 @@ def list_my_resumes(
 async def upload_resume_to_library(
     request: Request,
     file: UploadFile = File(...),
+    replace_existing: bool = Form(False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Validate, privately store, and parse a candidate resume into the persistent library."""
     file_bytes = await file.read()
     return upload_and_parse_resume(
+        db,
+        user=current_user,
+        filename=file.filename or "resume.pdf",
+        content_type=file.content_type,
+        file_bytes=file_bytes,
+        ip_address=request.client.host if request.client else None,
+        replace_existing=bool(replace_existing),
+    )
+
+
+@router.post("/replace", status_code=200)
+async def replace_my_active_resume(
+    request: Request,
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Validate, re-parse, and atomically replace the candidate's active resume and profile signals."""
+    file_bytes = await file.read()
+    return replace_active_resume(
         db,
         user=current_user,
         filename=file.filename or "resume.pdf",
