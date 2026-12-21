@@ -39,8 +39,23 @@ logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("pluto.worker")
 
 
-def _download_recording_for_job(job_id: str, session_id: str) -> Optional[Path]:
-    """Stream recording from AppSail worker-only endpoint (or read local storage in dev)."""
+def _download_recording_for_job(
+    job_id: str,
+    session_id: str,
+    *,
+    chunk_bytes: Optional[int] = None,
+    max_retries_per_chunk: int = 4,
+    client_override: Optional[httpx.Client] = None,
+    sleep_fn=time.sleep,
+) -> Optional[Path]:
+    """Resumable HTTP Range download from AppSail worker endpoint with size + SHA-256 verification.
+
+    Stays safely within Zoho Catalyst AppSail's 30 s per-request HTTP timeout by fetching
+    5 MB Range chunks (`206 Partial Content`), retrying from the last received byte on
+    transient errors, and failing cleanly (removing temp file) on checksum mismatch.
+    """
+    import hashlib
+
     base_url = (getattr(settings, "WORKER_API_BASE_URL", "") or "").strip().rstrip("/")
     if not base_url:
         local_candidate = settings.STORAGE_DIR / "recordings" / f"{session_id}_interview.webm"
@@ -48,25 +63,140 @@ def _download_recording_for_job(job_id: str, session_id: str) -> Optional[Path]:
 
     token = mint_worker_token(job_id=job_id, session_id=session_id)
     url = f"{base_url}/api/worker/recordings/{session_id}"
+    part_size = int(chunk_bytes or getattr(settings, "WORKER_RANGE_CHUNK_BYTES", 5 * 1024 * 1024))
+    max_bytes = int(settings.MAX_VIDEO_UPLOAD_BYTES)
+
     tmp_fd, tmp_name = tempfile.mkstemp(prefix=f"pluto_wrk_{session_id}_", suffix=".webm")
     os.close(tmp_fd)
     dest = Path(tmp_name)
-    max_bytes = int(settings.MAX_VIDEO_UPLOAD_BYTES)
-    total = 0
+
+    own_client = client_override is None
+    client = client_override or httpx.Client(timeout=25.0)
+    offset = 0
+    expected_total: Optional[int] = None
+    expected_sha256: Optional[str] = None
+    hasher = hashlib.sha256()
+
     try:
-        with httpx.Client(timeout=120.0) as client:
-            with client.stream("GET", url, headers={"X-Worker-Token": token}) as resp:
-                resp.raise_for_status()
-                with open(dest, "wb") as fh:
-                    for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
-                        total += len(chunk)
-                        if total > max_bytes:
-                            raise ValueError(f"Downloaded recording exceeded max cap ({max_bytes} bytes).")
-                        fh.write(chunk)
+        with open(dest, "wb") as fh:
+            while expected_total is None or offset < expected_total:
+                req_end = offset + part_size - 1
+                if expected_total is not None:
+                    req_end = min(req_end, expected_total - 1)
+                headers = {
+                    "X-Worker-Token": token,
+                    "X-Job-Id": job_id,
+                    "Range": f"bytes={offset}-{req_end}",
+                }
+
+                chunk_ok = False
+                last_err: Optional[Exception] = None
+                for attempt in range(max_retries_per_chunk + 1):
+                    try:
+                        with client.stream("GET", url, headers=headers) as resp:
+                            if resp.status_code not in (200, 206):
+                                raise httpx.HTTPStatusError(
+                                    f"Unexpected HTTP {resp.status_code} during Range download",
+                                    request=resp.request,
+                                    response=resp,
+                                )
+                            tot_hdr = resp.headers.get("X-Content-Length-Total")
+                            if tot_hdr and expected_total is None:
+                                expected_total = int(tot_hdr)
+                                if expected_total > max_bytes:
+                                    raise ValueError(f"Recording exceeds max cap ({expected_total} > {max_bytes} bytes).")
+                            sha_hdr = resp.headers.get("X-Content-SHA256")
+                            if sha_hdr and expected_sha256 is None:
+                                expected_sha256 = sha_hdr.strip().lower()
+
+                            for data in resp.iter_bytes(chunk_size=256 * 1024):
+                                if not data:
+                                    continue
+                                if offset + len(data) > max_bytes:
+                                    raise ValueError(f"Downloaded recording exceeded max cap ({max_bytes} bytes).")
+                                fh.write(data)
+                                hasher.update(data)
+                                offset += len(data)
+
+                            if expected_total is None:
+                                cr = resp.headers.get("Content-Range", "")
+                                if "/" in cr:
+                                    expected_total = int(cr.rsplit("/", 1)[1])
+                                else:
+                                    expected_total = offset
+                        chunk_ok = True
+                        break
+                    except Exception as exc:
+                        last_err = exc
+                        if attempt >= max_retries_per_chunk:
+                            break
+                        sleep_fn(min(8.0, 0.5 * (2 ** attempt)))
+
+                if not chunk_ok:
+                    raise last_err or RuntimeError(f"Range download stalled at byte {offset}.")
+
+        if expected_total is not None and offset != expected_total:
+            raise ValueError(f"Recording size mismatch: expected {expected_total} bytes, got {offset}.")
+        if expected_sha256:
+            actual_sha256 = hasher.hexdigest().lower()
+            if actual_sha256 != expected_sha256:
+                raise ValueError(
+                    f"Recording checksum mismatch: expected {expected_sha256}, got {actual_sha256}."
+                )
         return dest
     except Exception:
         dest.unlink(missing_ok=True)
         raise
+    finally:
+        if own_client:
+            client.close()
+
+
+def _upload_artifact_for_job(
+    job_id: str,
+    session_id: str,
+    kind: str,
+    file_path: Path,
+    *,
+    max_retries: int = 3,
+    client_override: Optional[httpx.Client] = None,
+    sleep_fn=time.sleep,
+) -> dict:
+    """Upload a derived artifact (audio/reports) to AppSail with retry and exponential backoff."""
+    base_url = (getattr(settings, "WORKER_API_BASE_URL", "") or "").strip().rstrip("/")
+    if not base_url:
+        return {"status": "skipped_local"}
+
+    token = mint_worker_token(job_id=job_id, session_id=session_id)
+    url = f"{base_url}/api/worker/artifacts/{session_id}/{kind}"
+    own_client = client_override is None
+    client = client_override or httpx.Client(timeout=25.0)
+    last_err: Optional[Exception] = None
+    try:
+        for attempt in range(max_retries + 1):
+            try:
+                with open(file_path, "rb") as fh:
+                    resp = client.put(
+                        url,
+                        headers={"X-Worker-Token": token, "X-Job-Id": job_id},
+                        files={"file": (file_path.name, fh, "application/octet-stream")},
+                    )
+                if resp.status_code in (200, 201):
+                    return resp.json()
+                raise httpx.HTTPStatusError(
+                    f"Artifact upload HTTP {resp.status_code}",
+                    request=resp.request,
+                    response=resp,
+                )
+            except Exception as exc:
+                last_err = exc
+                if attempt >= max_retries:
+                    break
+                sleep_fn(min(8.0, 0.5 * (2 ** attempt)))
+        raise last_err or RuntimeError(f"Failed to upload artifact '{kind}' for {session_id}.")
+    finally:
+        if own_client:
+            client.close()
 
 
 def process_claimed_job(job_id: str, session_id: str, *, worker_id: str) -> None:

@@ -162,15 +162,20 @@ def test_fail_backoff_dead_letter_and_retry_endpoint(monkeypatch):
     db = SessionLocal()
     sid = _make_session(db, status="RECORDED")
     try:
+        db.query(ProcessingJob).filter(ProcessingJob.status.in_(("QUEUED", "RETRYING"))).delete(synchronize_session=False)
+        db.commit()
+
         j = enqueue_job(db, sid, max_attempts=2)
-        claim_next_job(db, "w1")
+        c1 = claim_next_job(db, "w1")
+        assert c1 is not None and c1.id == j.id
         j = fail_job(db, j.id, "boom 1")
         assert j.status == "RETRYING"
 
         # Fast-forward run_after to test final attempt -> FAILED
         j.run_after = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(seconds=5)
         db.commit()
-        claim_next_job(db, "w1")
+        c2 = claim_next_job(db, "w1")
+        assert c2 is not None and c2.id == j.id
         j = fail_job(db, j.id, "boom 2")
         assert j.status == "FAILED"
 
@@ -332,34 +337,175 @@ def test_worker_mode_app_import_does_not_load_heavy_ml_libs():
     assert "IMPORT_ISOLATION_OK" in proc.stdout
 
 
-def test_worker_media_endpoints_token_auth():
+def test_worker_media_endpoints_token_auth_and_negative_cases(monkeypatch):
+    """Comprehensive security & negative tests for worker-only endpoints."""
+    from backend.app.services.security_service import reset_rate_limits
+    from backend.app.services.worker_auth import verify_worker_token
+
+    reset_rate_limits()
+    monkeypatch.setattr(settings, "WORKER_API_TOKEN_SECRET", "dedicated-worker-secret-abc123")
+    monkeypatch.setattr(settings, "SECRET_KEY", "separate-user-jwt-secret-xyz789")
+
     db = SessionLocal()
     sid = _make_session(db, status="RECORDED")
     rec = settings.STORAGE_DIR / "recordings" / f"{sid}_interview.webm"
     rec.parent.mkdir(parents=True, exist_ok=True)
-    rec.write_bytes(b"\x1a\x45\xdf\xa3worker-video-bytes")
+    raw_video = b"\x1a\x45\xdf\xa3worker-video-bytes"
+    rec.write_bytes(raw_video)
     try:
+        db.query(ProcessingJob).filter(ProcessingJob.status.in_(("QUEUED", "RETRYING"))).delete(synchronize_session=False)
+        db.commit()
+
+        job = enqueue_job(db, sid)
+        claimed = claim_next_job(db, "wrk-sec-test")
+        assert claimed is not None and claimed.id == job.id
+
         client = TestClient(app)
+        # Missing token
         assert client.get(f"/api/worker/recordings/{sid}").status_code == 401
-        wrong_tok = mint_worker_token(job_id="j1", session_id="other_session")
-        assert client.get(f"/api/worker/recordings/{sid}", headers={"X-Worker-Token": wrong_tok}).status_code == 401
+        # Wrong session
+        wrong_sess = mint_worker_token(job_id=job.id, session_id="other_session")
+        assert client.get(f"/api/worker/recordings/{sid}", headers={"X-Worker-Token": wrong_sess}).status_code == 401
+        # Wrong job (not RUNNING for this session)
+        wrong_job = mint_worker_token(job_id="pjob_wrong_999", session_id=sid)
+        assert client.get(f"/api/worker/recordings/{sid}", headers={"X-Worker-Token": wrong_job}).status_code == 401
+        # Tampered signature
+        good_tok = mint_worker_token(job_id=job.id, session_id=sid)
+        tampered = good_tok[:-2] + ("aa" if not good_tok.endswith("aa") else "bb")
+        assert client.get(f"/api/worker/recordings/{sid}", headers={"X-Worker-Token": tampered}).status_code == 401
+        # Expired beyond clock skew (30s)
+        with patch("backend.app.services.worker_auth.time.time", return_value=1_700_000_000):
+            old_tok = mint_worker_token(job_id=job.id, session_id=sid, ttl_seconds=60)
+        with patch("backend.app.services.worker_auth.time.time", return_value=1_700_000_120):
+            with pytest.raises(ValueError, match="expired"):
+                verify_worker_token(old_tok, expected_session_id=sid)
 
-        good_tok = mint_worker_token(job_id="j1", session_id=sid)
-        ok = client.get(f"/api/worker/recordings/{sid}", headers={"X-Worker-Token": good_tok})
+        # Worker token MUST NOT be accepted on non-worker JWT routes
+        assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {good_tok}"}).status_code == 401
+        assert client.get("/api/jobs/recommendations", headers={"Authorization": f"Bearer {good_tok}"}).status_code == 401
+
+        # Valid token succeeds + returns SHA-256 checksum header
+        ok = client.get(f"/api/worker/recordings/{sid}", headers={"X-Worker-Token": good_tok, "X-Job-Id": job.id})
         assert ok.status_code == 200
-        assert ok.content.startswith(b"\x1a\x45\xdf\xa3")
+        assert ok.content == raw_video
+        assert len(ok.headers.get("x-content-sha256", "")) == 64
 
+        # Range request returns 206 Partial Content
+        rng = client.get(
+            f"/api/worker/recordings/{sid}",
+            headers={"X-Worker-Token": good_tok, "Range": "bytes=0-3"},
+        )
+        assert rng.status_code == 206
+        assert rng.content == raw_video[:4]
+
+        # Artifact upload succeeds
         up = client.put(
             f"/api/worker/artifacts/{sid}/reports",
             headers={"X-Worker-Token": good_tok},
             files={"file": ("report.pdf", b"%PDF-1.4 fake", "application/pdf")},
         )
         assert up.status_code == 200
+
+        # Dual-secret rotation accepts previous secret
+        monkeypatch.setattr(settings, "WORKER_API_TOKEN_SECRET_PREVIOUS", "dedicated-worker-secret-abc123")
+        monkeypatch.setattr(settings, "WORKER_API_TOKEN_SECRET", "brand-new-worker-secret-2027")
+        rot_ok = client.get(f"/api/worker/recordings/{sid}", headers={"X-Worker-Token": good_tok})
+        assert rot_ok.status_code == 200
+        monkeypatch.setattr(settings, "WORKER_API_TOKEN_SECRET_PREVIOUS", "")
+
+        # Separate secret invariant: equal to SECRET_KEY must raise RuntimeError
+        monkeypatch.setattr(settings, "WORKER_API_TOKEN_SECRET", "same-secret-bad")
+        monkeypatch.setattr(settings, "SECRET_KEY", "same-secret-bad")
+        with pytest.raises(RuntimeError, match="separate from SECRET_KEY"):
+            mint_worker_token(job_id=job.id, session_id=sid)
+
+        # Replay after job completes MUST return 401
+        monkeypatch.setattr(settings, "WORKER_API_TOKEN_SECRET", "dedicated-worker-secret-abc123")
+        monkeypatch.setattr(settings, "SECRET_KEY", "separate-user-jwt-secret-xyz789")
+        complete_job(db, job.id, duration_seconds=2.0)
+        assert client.get(f"/api/worker/recordings/{sid}", headers={"X-Worker-Token": good_tok}).status_code == 401
     finally:
         rec.unlink(missing_ok=True)
         (settings.STORAGE_DIR / "reports" / f"{sid}_reports.pdf").unlink(missing_ok=True)
+        reset_rate_limits()
         _cleanup_session(db, sid)
         db.close()
+
+
+def test_worker_range_download_resumes_and_checksum_mismatch_fails_cleanly(monkeypatch, tmp_path):
+    """Test interrupted Range download resumes from last byte and SHA-256 mismatch deletes temp & fails."""
+    import hashlib
+    import tempfile
+    from contextlib import contextmanager
+    import httpx
+    from backend.worker import _download_recording_for_job
+
+    monkeypatch.setattr(settings, "WORKER_API_BASE_URL", "http://mock-appsail.local")
+    monkeypatch.setattr(settings, "WORKER_API_TOKEN_SECRET", "worker-test-secret-range")
+    monkeypatch.setattr(settings, "SECRET_KEY", "user-jwt-secret-range")
+
+    full_bytes = b"\x1a\x45\xdf\xa3" + b"0123456789ABCDEF" * 40  # 644 bytes
+    good_sha = hashlib.sha256(full_bytes).hexdigest()
+    range_headers_seen = []
+    fail_once = {"flag": True}
+
+    class _FakeStreamResp:
+        def __init__(self, start, end, sha_override=None):
+            self.status_code = 206
+            self.request = httpx.Request("GET", "http://mock-appsail.local")
+            self._data = full_bytes[start : end + 1]
+            self.headers = {
+                "Content-Range": f"bytes {start}-{end}/{len(full_bytes)}",
+                "X-Content-Length-Total": str(len(full_bytes)),
+                "X-Content-SHA256": sha_override or good_sha,
+            }
+
+        def iter_bytes(self, chunk_size=256):
+            yield self._data
+
+    class _FakeClient:
+        def __init__(self, sha_override=None):
+            self.sha_override = sha_override
+
+        @contextmanager
+        def stream(self, _method, _url, headers):
+            rng = headers["Range"]
+            range_headers_seen.append(rng)
+            s_s, e_s = rng.replace("bytes=", "").split("-")
+            start, end = int(s_s), int(e_s)
+            if start >= 200 and fail_once["flag"]:
+                fail_once["flag"] = False
+                raise httpx.ReadTimeout("simulated transient disconnect mid-transfer")
+            yield _FakeStreamResp(start, min(end, len(full_bytes) - 1), self.sha_override)
+
+    # 1. Interrupted download resumes cleanly from byte 200 and matches exact bytes
+    out_path = _download_recording_for_job(
+        "j_rng_1",
+        "s_rng_1",
+        chunk_bytes=200,
+        client_override=_FakeClient(),
+        sleep_fn=lambda _s: None,
+    )
+    try:
+        assert out_path is not None and out_path.read_bytes() == full_bytes
+        # Verify byte-range 200-399 was requested twice (retried from last byte, not restarted from 0!)
+        assert range_headers_seen.count("bytes=200-399") == 2
+    finally:
+        if out_path:
+            out_path.unlink(missing_ok=True)
+
+    # 2. Checksum mismatch deletes temp file and fails cleanly
+    before_tmp = set(Path(tempfile.gettempdir()).glob("pluto_wrk_s_rng_2_*"))
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        _download_recording_for_job(
+            "j_rng_2",
+            "s_rng_2",
+            chunk_bytes=400,
+            client_override=_FakeClient(sha_override="0" * 64),
+            sleep_fn=lambda _s: None,
+        )
+    after_tmp = set(Path(tempfile.gettempdir()).glob("pluto_wrk_s_rng_2_*"))
+    assert after_tmp == before_tmp
 
 
 def test_be2_no_threading_lock_across_await_in_job_queue():

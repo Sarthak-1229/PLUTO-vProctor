@@ -96,8 +96,10 @@ class Settings(BaseSettings):
     WORKER_LOCK_TIMEOUT_SEC: int = Field(default=1200, ge=60, le=7200)
     WORKER_JOB_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=10)
     WORKER_API_TOKEN_SECRET: str = ""
+    WORKER_API_TOKEN_SECRET_PREVIOUS: str = ""  # Optional secondary secret during zero-downtime key rotation
     WORKER_API_BASE_URL: str = ""
     WORKER_TOKEN_TTL_SECONDS: int = Field(default=1800, ge=60, le=7200)
+    WORKER_RANGE_CHUNK_BYTES: int = 5 * 1024 * 1024       # 5 MB chunks stay safely inside AppSail's 30s HTTP timeout
 
     # API Server Configuration
     API_HOST: str = "127.0.0.1"
