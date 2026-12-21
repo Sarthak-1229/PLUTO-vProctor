@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     JSON,
+    text,
 )
 from sqlalchemy.orm import relationship
 
@@ -497,3 +498,52 @@ class ExternalJobPosting(Base):
     published_at = Column(String(64), nullable=True)
     fetched_at = Column(DateTime, nullable=False, default=_utcnow_naive, index=True)
     is_active = Column(Boolean, nullable=False, default=True, index=True)
+
+
+class ProcessingJob(Base):
+    """Durable background analysis job queue row (PostgreSQL SKIP LOCKED / SQLite atomic claim)."""
+    __tablename__ = "processing_jobs"
+    __table_args__ = (
+        Index("ix_processing_jobs_claim", "status", "run_after"),
+        Index("ix_processing_jobs_session_status", "session_id", "status"),
+        Index(
+            "uq_processing_jobs_one_active_per_session",
+            "session_id",
+            unique=True,
+            postgresql_where=text("status IN ('QUEUED', 'RUNNING', 'RETRYING')"),
+            sqlite_where=text("status IN ('QUEUED', 'RUNNING', 'RETRYING')"),
+        ),
+    )
+
+    id = Column(String(64), primary_key=True)
+    session_id = Column(String(64), ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(32), nullable=False, default="FULL_ANALYSIS")
+    status = Column(String(24), nullable=False, default="QUEUED", index=True)  # QUEUED | RUNNING | RETRYING | COMPLETED | FAILED
+    stage = Column(String(255), nullable=False, default="Queued")
+    video_progress = Column(Float, nullable=False, default=0.0)
+    audio_progress = Column(Float, nullable=False, default=0.0)
+    percent = Column(Integer, nullable=False, default=0)
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=3)
+    run_after = Column(DateTime, nullable=False, default=_utcnow_naive, index=True)
+    locked_by = Column(String(128), nullable=True)
+    locked_at = Column(DateTime, nullable=True, index=True)
+    last_error = Column(Text, nullable=True)
+    duration_seconds = Column(Float, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+    updated_at = Column(DateTime, nullable=False, default=_utcnow_naive, onupdate=_utcnow_naive)
+    completed_at = Column(DateTime, nullable=True)
+
+
+class WorkerHeartbeat(Base):
+    """Periodic worker liveness row updated every 30s by each background worker process."""
+    __tablename__ = "worker_heartbeats"
+
+    worker_id = Column(String(128), primary_key=True)
+    hostname = Column(String(255), nullable=True)
+    status = Column(String(32), nullable=False, default="alive")  # alive | draining | stopped
+    current_job_id = Column(String(64), nullable=True)
+    concurrency = Column(Integer, nullable=False, default=1)
+    last_heartbeat_at = Column(DateTime, nullable=False, default=_utcnow_naive, index=True)
+    started_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+    meta_json = Column(JSON, nullable=False, default=dict)

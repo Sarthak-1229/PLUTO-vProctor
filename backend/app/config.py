@@ -87,6 +87,18 @@ class Settings(BaseSettings):
     UPLOAD_MIN_FREE_DISK_RATIO: float = 2.0               # Refuse with 503 if free disk < 2x expected size
     RECORDING_RETENTION_DAYS: int = Field(default=30, ge=1, le=3650)
 
+    # Durable Processing Queue & External Worker Configuration (P3)
+    PROCESSING_MODE: Literal["inline", "worker"] = "worker" if _IN_CATALYST_APPSAIL else "inline"
+    WORKER_CONCURRENCY: int = Field(default=1, ge=1, le=16)
+    WORKER_POLL_INTERVAL_SEC: float = Field(default=2.0, gt=0.1, le=60.0)
+    WORKER_HEARTBEAT_INTERVAL_SEC: int = Field(default=30, ge=5, le=300)
+    WORKER_HEARTBEAT_TIMEOUT_SEC: int = Field(default=120, ge=15, le=600)
+    WORKER_LOCK_TIMEOUT_SEC: int = Field(default=1200, ge=60, le=7200)
+    WORKER_JOB_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=10)
+    WORKER_API_TOKEN_SECRET: str = ""
+    WORKER_API_BASE_URL: str = ""
+    WORKER_TOKEN_TTL_SECONDS: int = Field(default=1800, ge=60, le=7200)
+
     # API Server Configuration
     API_HOST: str = "127.0.0.1"
     API_PORT: int = Field(default=8000, ge=1, le=65535)
