@@ -105,8 +105,12 @@ class AnswerEvaluationService:
             try:
                 from sentence_transformers import SentenceTransformer
                 self.st_model = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
+                from backend.app.services.health_telemetry import health_telemetry
+                health_telemetry.set_embedding_backend("minilm")
             except Exception as exc:
                 self._st_model_unavailable = True
+                from backend.app.services.health_telemetry import health_telemetry
+                health_telemetry.set_embedding_backend("tfidf_fallback")
                 print(f"Notice: SentenceTransformer unavailable ({exc}); using TF-IDF + lexical similarity fallback.")
                 return None
         return self.st_model

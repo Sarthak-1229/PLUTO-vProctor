@@ -29,6 +29,7 @@ def bootstrap_admin_user(
     password: str,
     full_name: str = "PLUTO Administrator",
     role: str = "admin",
+    must_change_password: bool = False,
 ) -> User:
     """Create or promote an admin / super_admin user safely."""
     clean_role = role.strip().lower()
@@ -54,6 +55,7 @@ def bootstrap_admin_user(
             role=clean_role,
             is_active=True,
             email_verified=True,
+            must_change_password=bool(must_change_password),
             failed_login_attempts=0,
             token_version=0,
             created_at=now,
@@ -77,6 +79,7 @@ def bootstrap_admin_user(
     existing.password_hash = hash_password(password)
     existing.is_active = True
     existing.email_verified = True
+    existing.must_change_password = bool(must_change_password)
     existing.failed_login_attempts = 0
     existing.locked_until = None
     existing.token_version = int(existing.token_version or 0) + 1

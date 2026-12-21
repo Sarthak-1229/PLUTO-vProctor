@@ -1,0 +1,204 @@
+"""Thread-safe runtime telemetry for LLM, ASR, embeddings, and startup /models checks."""
+from __future__ import annotations
+
+import datetime
+import logging
+import os
+import threading
+from typing import Any, Dict, Optional
+
+import httpx
+
+from backend.app.config import settings
+
+logger = logging.getLogger("pluto.health_telemetry")
+
+
+def _utcnow_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+class HealthTelemetry:
+    """Tracks provider availability and fallback counters in-process (feeds Prometheus in P7)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.llm_calls_total = 0
+        self.llm_fallbacks_total = 0
+        self.asr_calls_total = 0
+        self.asr_fallbacks_total = 0
+        self.embedding_backend = "unknown"
+        self.llm_ok: Optional[bool] = None
+        self.llm_check_error: Optional[str] = None
+        self.llm_available_models_count: int = 0
+        self.asr_ok: Optional[bool] = None
+        self.asr_check_error: Optional[str] = None
+        self.startup_check_at: Optional[str] = None
+
+    def record_llm_call(self, *, used_fallback: bool = False) -> None:
+        with self._lock:
+            self.llm_calls_total += 1
+            if used_fallback:
+                self.llm_fallbacks_total += 1
+
+    def record_asr_call(self, *, used_fallback: bool = False) -> None:
+        with self._lock:
+            self.asr_calls_total += 1
+            if used_fallback:
+                self.asr_fallbacks_total += 1
+
+    def set_embedding_backend(self, backend: str) -> None:
+        with self._lock:
+            self.embedding_backend = backend
+
+    def check_llm_models_sync(self, timeout_seconds: float = 8.0) -> Dict[str, Any]:
+        """Query provider /models endpoint and verify configured LLM_MODEL exists (never logs keys)."""
+        endpoint = (settings.LLM_ENDPOINT or settings.QUICKML_ENDPOINT or "").strip().rstrip("/")
+        api_key = (
+            settings.LLM_API_KEY
+            or os.environ.get("LLM_API_KEY", "")
+            or os.environ.get("GROQ_API_KEY", "")
+            or settings.QUICKML_API_KEY
+            or ""
+        ).strip()
+        model_name = (settings.QUICKML_MODEL or settings.LLM_MODEL or "qwen2.5:3b").strip()
+        checked_at = _utcnow_iso()
+
+        if endpoint and api_key:
+            models_url = endpoint.replace("/chat/completions", "").rstrip("/") + "/models"
+            try:
+                with httpx.Client(timeout=timeout_seconds) as client:
+                    resp = client.get(models_url, headers={"Authorization": f"Bearer {api_key}"})
+                if resp.status_code != 200:
+                    err = f"HTTP {resp.status_code} from provider /models"
+                    with self._lock:
+                        self.llm_ok = False
+                        self.llm_check_error = err
+                        self.llm_available_models_count = 0
+                        self.startup_check_at = checked_at
+                    logger.warning("LLM startup /models check failed: %s", err)
+                    return {"llm_ok": False, "error": err, "checked_at": checked_at}
+
+                data = resp.json().get("data") or []
+                model_ids = [str(item.get("id", "")) for item in data if isinstance(item, dict)]
+                found = model_name in model_ids
+                err = None if found else f"Configured model '{model_name}' not listed by provider"
+                with self._lock:
+                    self.llm_ok = found
+                    self.llm_check_error = err
+                    self.llm_available_models_count = len(model_ids)
+                    self.startup_check_at = checked_at
+                if not found:
+                    logger.error("LLM startup check: %s (available=%d)", err, len(model_ids))
+                else:
+                    logger.info("LLM startup check OK: model='%s' present (%d models)", model_name, len(model_ids))
+                return {
+                    "llm_ok": found,
+                    "configured_model": model_name,
+                    "available_models_count": len(model_ids),
+                    "error": err,
+                    "checked_at": checked_at,
+                }
+            except Exception as exc:
+                err = f"{type(exc).__name__}: {exc}"
+                with self._lock:
+                    self.llm_ok = False
+                    self.llm_check_error = err
+                    self.startup_check_at = checked_at
+                logger.warning("LLM startup /models check error: %s", err)
+                return {"llm_ok": False, "error": err, "checked_at": checked_at}
+
+        # Local Ollama fallback check (no cloud endpoint/key configured)
+        try:
+            ollama_url = settings.OLLAMA_BASE_URL.rstrip("/") + "/api/tags"
+            with httpx.Client(timeout=min(timeout_seconds, 3.0)) as client:
+                resp = client.get(ollama_url)
+            if resp.status_code == 200:
+                models = [m.get("name", "") for m in (resp.json().get("models") or [])]
+                ok = len(models) > 0
+                with self._lock:
+                    self.llm_ok = ok
+                    self.llm_check_error = None if ok else "No local Ollama models installed"
+                    self.llm_available_models_count = len(models)
+                    self.startup_check_at = checked_at
+                return {"llm_ok": ok, "configured_model": model_name, "available_models_count": len(models), "checked_at": checked_at}
+        except Exception as exc:
+            err = f"No cloud LLM key configured and local Ollama unreachable ({type(exc).__name__})"
+            with self._lock:
+                self.llm_ok = False
+                self.llm_check_error = err
+                self.startup_check_at = checked_at
+            return {"llm_ok": False, "error": err, "checked_at": checked_at}
+
+        with self._lock:
+            self.llm_ok = False
+            self.llm_check_error = "No LLM provider configured"
+            self.startup_check_at = checked_at
+        return {"llm_ok": False, "error": "No LLM provider configured", "checked_at": checked_at}
+
+    def _infer_asr_status(self) -> tuple[bool, str, Optional[str]]:
+        provider = (getattr(settings, "ASR_PROVIDER", "auto") or "auto").strip().lower()
+        has_deepgram = bool(getattr(settings, "DEEPGRAM_API_KEY", "") or os.environ.get("DEEPGRAM_API_KEY", ""))
+        has_groq = bool(getattr(settings, "GROQ_API_KEY", "") or os.environ.get("GROQ_API_KEY", "") or settings.LLM_API_KEY)
+        has_assembly = bool(getattr(settings, "ASSEMBLYAI_API_KEY", "") or os.environ.get("ASSEMBLYAI_API_KEY", ""))
+        has_faster_whisper = False
+        try:
+            import importlib.util
+            has_faster_whisper = importlib.util.find_spec("faster_whisper") is not None
+        except Exception:
+            has_faster_whisper = False
+
+        if provider == "deepgram":
+            return has_deepgram, provider, None if has_deepgram else "DEEPGRAM_API_KEY not configured"
+        if provider == "groq":
+            return has_groq, provider, None if has_groq else "GROQ_API_KEY not configured"
+        if provider == "assemblyai":
+            return has_assembly, provider, None if has_assembly else "ASSEMBLYAI_API_KEY not configured"
+        if provider in ("faster_whisper", "local"):
+            return has_faster_whisper, provider, None if has_faster_whisper else "faster_whisper not installed"
+
+        # auto
+        ok = has_deepgram or has_groq or has_assembly or has_faster_whisper
+        err = None if ok else "No ASR provider key or faster_whisper available"
+        return ok, provider, err
+
+    def snapshot(self) -> Dict[str, Any]:
+        asr_ok, asr_provider, asr_err = self._infer_asr_status()
+        llm_provider = "cloud_openai_compat" if (settings.LLM_ENDPOINT or settings.QUICKML_ENDPOINT) else "ollama_local"
+        llm_model = (settings.QUICKML_MODEL or settings.LLM_MODEL or "qwen2.5:3b").strip()
+        with self._lock:
+            llm_calls = self.llm_calls_total
+            llm_fb = self.llm_fallbacks_total
+            asr_calls = self.asr_calls_total
+            asr_fb = self.asr_fallbacks_total
+            emb_backend = self.embedding_backend
+            llm_ok = self.llm_ok
+            llm_err = self.llm_check_error
+            llm_models_count = self.llm_available_models_count
+            checked_at = self.startup_check_at
+
+        return {
+            "environment": settings.ENVIRONMENT,
+            "llm_ok": llm_ok,
+            "llm_provider": llm_provider,
+            "llm_model": llm_model,
+            "llm_available_models_count": llm_models_count,
+            "llm_error": llm_err,
+            "asr_ok": asr_ok,
+            "asr_provider": asr_provider,
+            "asr_error": asr_err,
+            "embedding_backend": emb_backend,
+            "rate_limit_backend": getattr(settings, "RATE_LIMIT_BACKEND", "memory"),
+            "fallback_counts": {
+                "llm_calls_total": llm_calls,
+                "llm_fallbacks_total": llm_fb,
+                "llm_fallback_rate": round(llm_fb / llm_calls, 4) if llm_calls > 0 else 0.0,
+                "asr_calls_total": asr_calls,
+                "asr_fallbacks_total": asr_fb,
+                "asr_fallback_rate": round(asr_fb / asr_calls, 4) if asr_calls > 0 else 0.0,
+            },
+            "startup_check_at": checked_at,
+        }
+
+
+health_telemetry = HealthTelemetry()

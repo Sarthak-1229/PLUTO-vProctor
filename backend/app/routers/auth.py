@@ -67,6 +67,13 @@ class VerifyOtpRequest(BaseModel):
     otp: str = Field(..., min_length=4, max_length=10)
 
 
+class ChangePasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=10, max_length=128)
+
+
 def _client_ip(request: Request) -> str:
     import os
     if os.environ.get("X_ZOHO_CATALYST_LISTEN_PORT"):
@@ -119,7 +126,7 @@ def get_auth_config():
     import os
     is_local_dev = (
         not os.environ.get("X_ZOHO_CATALYST_LISTEN_PORT")
-        and settings.ENVIRONMENT.strip().lower() == "development"
+        and settings.ENVIRONMENT.strip().lower() == "local"
     )
     return {
         "auth_enabled": bool(settings.AUTH_ENABLED),
@@ -291,6 +298,51 @@ def logout(
 def me(current_user: User = Depends(get_current_user)):
     """Return the currently authenticated user's sanitized identity."""
     return {"user": serialize_user(current_user)}
+
+
+@router.post("/change-password")
+def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Change the authenticated user's password, clear must_change_password, and revoke prior tokens."""
+    from backend.app.services.security_service import (
+        hash_password,
+        record_audit_event,
+        utcnow_naive,
+        validate_password_strength,
+        verify_password,
+    )
+
+    ip = _client_ip(request)
+    enforce_rate_limit(f"auth:change_pw:acct:{current_user.id}", limit=10, window_seconds=300)
+
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise AppError(status_code=400, code="invalid_current_password", message="Current password is incorrect.")
+    if payload.new_password == payload.current_password:
+        raise AppError(status_code=422, code="same_password", message="New password must differ from current password.")
+
+    validate_password_strength(payload.new_password)
+    current_user.password_hash = hash_password(payload.new_password)
+    current_user.must_change_password = False
+    current_user.token_version = int(current_user.token_version or 0) + 1
+    current_user.updated_at = utcnow_naive()
+    record_audit_event(
+        db,
+        action="auth.password_changed",
+        resource_type="user",
+        resource_id=current_user.id,
+        actor_user_id=current_user.id,
+        actor_role=current_user.role,
+        ip_address=ip,
+    )
+    db.commit()
+    db.refresh(current_user)
+    _clear_session_cookies(response)
+    return {"status": "password_updated", "user": serialize_user(current_user)}
 
 
 @router.post("/forgot-password")

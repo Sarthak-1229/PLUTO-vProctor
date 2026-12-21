@@ -264,9 +264,12 @@ class LLMClient:
         fallback_factory: Optional[callable] = None,
     ) -> Optional[Any]:
         """Generate structured JSON using Zoho QuickML or local Ollama with validation and retry."""
+        from backend.app.services.health_telemetry import health_telemetry
+
         # Layer 1: Zoho Catalyst QuickML (Cloud Staging)
         quickml_result = await self._try_quickml_async(system_prompt, user_prompt, response_model)
         if quickml_result is not None:
+            health_telemetry.record_llm_call(used_fallback=False)
             return quickml_result
 
         # Layer 2: Local Ollama (Local Workstation)
@@ -292,6 +295,7 @@ class LLMClient:
                             content = (data.get("message", {}).get("content", "") or "").strip()
                             if not content and data.get("message", {}).get("thinking"):
                                 content = str(data["message"]["thinking"]).strip()
+                            health_telemetry.record_llm_call(used_fallback=False)
                             return self._extract_content_json(content, response_model)
                 except (httpx.RequestError, json.JSONDecodeError, ValidationError) as e:
                     if attempt < settings.LLM_MAX_RETRIES:
@@ -300,6 +304,7 @@ class LLMClient:
                     print(f"LLM generation failed after retry: {e}")
 
         # Layer 3: Deterministic algorithmic fallback
+        health_telemetry.record_llm_call(used_fallback=True)
         if fallback_factory is not None:
             return fallback_factory()
         return None
@@ -312,9 +317,12 @@ class LLMClient:
         fallback_factory: Optional[callable] = None,
     ) -> Optional[Any]:
         """Synchronous wrapper supporting QuickML, local Ollama, and deterministic fallbacks."""
+        from backend.app.services.health_telemetry import health_telemetry
+
         # Layer 1: Zoho Catalyst QuickML
         quickml_result = self._try_quickml_sync(system_prompt, user_prompt, response_model)
         if quickml_result is not None:
+            health_telemetry.record_llm_call(used_fallback=False)
             return quickml_result
 
         # Layer 2: Local Ollama
@@ -340,6 +348,7 @@ class LLMClient:
                             content = (msg_obj.get("content", "") or "").strip()
                             if not content and msg_obj.get("thinking"):
                                 content = str(msg_obj["thinking"]).strip()
+                            health_telemetry.record_llm_call(used_fallback=False)
                             return self._extract_content_json(content, response_model)
                 except Exception as e:
                     if attempt < settings.LLM_MAX_RETRIES:
@@ -347,6 +356,7 @@ class LLMClient:
                     print(f"Sync LLM call failed: {e}")
 
         # Layer 3: Deterministic fallback
+        health_telemetry.record_llm_call(used_fallback=True)
         if fallback_factory is not None:
             return fallback_factory()
         return None

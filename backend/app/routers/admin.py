@@ -26,6 +26,19 @@ from backend.app.services.security_service import record_audit_event, utcnow_nai
 router = APIRouter(prefix="/api/admin", tags=["Administration"])
 
 
+@router.get("/health/detail")
+def admin_health_detail(
+    refresh_models: bool = Query(default=False),
+    _admin: User = Depends(require_roles(*ADMIN_ROLES)),
+):
+    """Admin-only diagnostic health detail: LLM/ASR status, embedding backend, and fallback counts."""
+    from backend.app.services.health_telemetry import health_telemetry
+
+    if refresh_models:
+        health_telemetry.check_llm_models_sync()
+    return health_telemetry.snapshot()
+
+
 class ClaimLegacySessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

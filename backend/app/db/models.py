@@ -169,6 +169,7 @@ class User(Base):
     role = Column(String(32), nullable=False, default="candidate", index=True)
     is_active = Column(Boolean, nullable=False, default=True)
     email_verified = Column(Boolean, nullable=False, default=False)
+    must_change_password = Column(Boolean, nullable=False, default=False)
     failed_login_attempts = Column(Integer, nullable=False, default=0)
     locked_until = Column(DateTime, nullable=True)
     token_version = Column(Integer, nullable=False, default=0)

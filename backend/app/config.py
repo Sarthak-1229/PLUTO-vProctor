@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     # Project Information
     APP_NAME: str = "PLUTO vProctor"
     APP_VERSION: str = "0.1.0"
-    ENVIRONMENT: Literal["development", "test", "staging", "production"] = "development"
+    ENVIRONMENT: Literal["local", "development", "test", "staging", "production"] = "development"
     DEBUG: bool = True
 
     @field_validator("ENVIRONMENT", mode="before")
@@ -35,6 +35,8 @@ class Settings(BaseSettings):
         raw = str(value).strip().lower()
         if not raw or raw == "dev":
             return "development"
+        if raw in {"local"}:
+            return "local"
         if raw in {"prod", "production"}:
             return "production"
         if raw in {"testing", "test"}:
@@ -99,6 +101,12 @@ class Settings(BaseSettings):
     BOOTSTRAP_ADMIN_EMAIL: str = ""
     BOOTSTRAP_ADMIN_PASSWORD: str = ""
     BOOTSTRAP_ADMIN_NAME: str = "PLUTO Administrator"
+    # Optional demo passwords used ONLY when ENVIRONMENT=local
+    DEMO_ADMIN_PASSWORD: str = ""
+    DEMO_CANDIDATE_PASSWORD: str = ""
+    # Pluggable rate limiter backend: "memory" | "redis" | "postgres"
+    RATE_LIMIT_BACKEND: Literal["memory", "redis", "postgres"] = "memory"
+    REDIS_URL: str = ""
 
     # Auth, Token & Cookie Configuration
     SECRET_KEY: str = ""

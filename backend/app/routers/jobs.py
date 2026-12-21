@@ -8,9 +8,10 @@ from sqlalchemy.orm import Session
 from backend.app.algorithms.trie import Trie
 from backend.app.db.database import get_db
 from backend.app.db.models import Company, Job, User
-from backend.app.services.authorization import get_current_user, get_user_when_auth_enabled
+from backend.app.services.authorization import ADMIN_ROLES, get_current_user, get_user_when_auth_enabled, require_roles
 from backend.app.services.external_jobs_service import get_live_external_jobs, refresh_external_jobs
 from backend.app.services.job_recommendation_service import compute_recommendations_for_user
+from backend.app.services.security_service import enforce_rate_limit
 
 router = APIRouter(prefix="/api/jobs", tags=["Jobs"])
 
@@ -176,9 +177,11 @@ def list_live_external_jobs(
 
 @router.post("/live/refresh", response_model=Dict[str, Any])
 def refresh_live_external_jobs(
+    admin_user: User = Depends(require_roles(*ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
-    """Force-refresh cached live postings from free public job board APIs."""
+    """Force-refresh cached live postings from free public job board APIs (admin + rate-limited)."""
+    enforce_rate_limit(f"jobs_live_refresh:{admin_user.id}", limit=3, window_seconds=300)
     return refresh_external_jobs(db)
 
 

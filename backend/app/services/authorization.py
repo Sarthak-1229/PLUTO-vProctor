@@ -80,6 +80,12 @@ def require_roles(*allowed_roles: Any) -> Callable[..., User]:
                 code="forbidden_role",
                 message="You do not have permission to perform this action.",
             )
+        if bool(getattr(current_user, "must_change_password", False)):
+            raise AppError(
+                status_code=403,
+                code="password_change_required",
+                message="Password change required before accessing administrator endpoints.",
+            )
         return current_user
 
     return _dependency

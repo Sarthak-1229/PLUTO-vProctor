@@ -418,98 +418,108 @@ def _seed_questions(db) -> int:
 
 
 def _seed_default_users(db) -> int:
-    """Seed demo accounts ONLY in local development (never weak default passwords on staging/production)."""
+    """Seed demo accounts ONLY when ENVIRONMENT=local with env-supplied passwords (no hardcoded secrets)."""
     is_hosted = bool(os.environ.get("X_ZOHO_CATALYST_LISTEN_PORT"))
-    if is_hosted or settings.ENVIRONMENT.strip().lower() != "development":
+    if is_hosted or settings.ENVIRONMENT.strip().lower() != "local":
+        return 0
+
+    demo_admin_pw = (settings.DEMO_ADMIN_PASSWORD or "").strip()
+    demo_cand_pw = (settings.DEMO_CANDIDATE_PASSWORD or "").strip()
+    if not demo_admin_pw and not demo_cand_pw:
+        logger.info("Skipping local demo user seeding (DEMO_ADMIN_PASSWORD / DEMO_CANDIDATE_PASSWORD not set).")
         return 0
 
     from backend.app.db.models import User, CandidateProfile
-    from backend.app.services.security_service import hash_password, normalize_email
+    from backend.app.services.security_service import hash_password, normalize_email, validate_password_strength
 
     now = datetime.datetime.now(datetime.timezone.utc)
     created_count = 0
 
-    # 1. Administrator Account
-    admin_email = normalize_email("admin@pluto.proctor")
-    admin_user = db.query(User).filter(User.email == admin_email).first()
-    if not admin_user:
-        admin_user = User(
-            id="usr_admin_default_01",
-            email=admin_email,
-            password_hash=hash_password("Admin@123456"),
-            full_name="PLUTO Administrator",
-            role="super_admin",
-            is_active=True,
-            email_verified=True,
-            failed_login_attempts=0,
-            token_version=0,
-            created_at=now,
-            updated_at=now,
-        )
-        db.add(admin_user)
-        created_count += 1
-        logger.info("Seeded default administrator account: %s", admin_email)
-
-    # 2. Standard Candidate Accounts
-    default_candidates = [
-        {
-            "id": "usr_cand_default_01",
-            "email": "candidate1@pluto.proctor",
-            "password": "Candidate@123",
-            "full_name": "Sarthak Bhosale",
-            "skills": ["Python", "FastAPI", "React", "SQL", "Cloud Computing", "Docker"],
-            "roles": ["Full Stack Developer", "Python Backend Developer"],
-            "experience_years": 1.0,
-        },
-        {
-            "id": "usr_cand_default_02",
-            "email": "candidate2@pluto.proctor",
-            "password": "Candidate@123",
-            "full_name": "Alex Vance",
-            "skills": ["JavaScript", "React", "Node.js", "Docker", "Machine Learning", "Git"],
-            "roles": ["Frontend Developer", "AI Engineer"],
-            "experience_years": 1.5,
-        },
-    ]
-
-    for cand in default_candidates:
-        cand_email = normalize_email(cand["email"])
-        cand_user = db.query(User).filter(User.email == cand_email).first()
-        if not cand_user:
-            cand_user = User(
-                id=cand["id"],
-                email=cand_email,
-                password_hash=hash_password(cand["password"]),
-                full_name=cand["full_name"],
-                role="candidate",
+    # 1. Local Demo Administrator Account
+    if demo_admin_pw:
+        validate_password_strength(demo_admin_pw)
+        admin_email = normalize_email("admin@pluto.proctor")
+        admin_user = db.query(User).filter(User.email == admin_email).first()
+        if not admin_user:
+            admin_user = User(
+                id="usr_admin_default_01",
+                email=admin_email,
+                password_hash=hash_password(demo_admin_pw),
+                full_name="PLUTO Administrator",
+                role="super_admin",
                 is_active=True,
                 email_verified=True,
+                must_change_password=False,
                 failed_login_attempts=0,
                 token_version=0,
                 created_at=now,
                 updated_at=now,
             )
-            db.add(cand_user)
+            db.add(admin_user)
+            created_count += 1
+            logger.info("Seeded local demo administrator account: %s", admin_email)
 
-            prof_id = f"cprof_{cand['id'].replace('usr_', '')}"
-            cand_prof = db.query(CandidateProfile).filter(CandidateProfile.user_id == cand["id"]).first()
-            if not cand_prof:
-                cand_prof = CandidateProfile(
-                    id=prof_id,
-                    user_id=cand["id"],
-                    experience_years=cand["experience_years"],
-                    technical_skills_json=cand["skills"],
-                    preferred_roles_json=cand["roles"],
-                    education_details_json=[{"degree": "Bachelor of Technology", "field": "Computer Science & Engineering"}],
-                    experience_summary_json=[],
-                    portfolio_links_json={"github": f"https://github.com/{cand['full_name'].lower().replace(' ', '')}"},
-                    profile_completed=True,
+    # 2. Local Demo Candidate Accounts
+    if demo_cand_pw:
+        validate_password_strength(demo_cand_pw)
+        default_candidates = [
+            {
+                "id": "usr_cand_default_01",
+                "email": "candidate1@pluto.proctor",
+                "full_name": "Sarthak Bhosale",
+                "skills": ["Python", "FastAPI", "React", "SQL", "Cloud Computing", "Docker"],
+                "roles": ["Full Stack Developer", "Python Backend Developer"],
+                "experience_years": 1.0,
+            },
+            {
+                "id": "usr_cand_default_02",
+                "email": "candidate2@pluto.proctor",
+                "full_name": "Alex Vance",
+                "skills": ["JavaScript", "React", "Node.js", "Docker", "Machine Learning", "Git"],
+                "roles": ["Frontend Developer", "AI Engineer"],
+                "experience_years": 1.5,
+            },
+        ]
+
+        for cand in default_candidates:
+            cand_email = normalize_email(cand["email"])
+            cand_user = db.query(User).filter(User.email == cand_email).first()
+            if not cand_user:
+                cand_user = User(
+                    id=cand["id"],
+                    email=cand_email,
+                    password_hash=hash_password(demo_cand_pw),
+                    full_name=cand["full_name"],
+                    role="candidate",
+                    is_active=True,
+                    email_verified=True,
+                    must_change_password=False,
+                    failed_login_attempts=0,
+                    token_version=0,
                     created_at=now,
                     updated_at=now,
                 )
-                db.add(cand_prof)
-            created_count += 1
-            logger.info("Seeded default candidate account: %s", cand_email)
+                db.add(cand_user)
+
+                prof_id = f"cprof_{cand['id'].replace('usr_', '')}"
+                cand_prof = db.query(CandidateProfile).filter(CandidateProfile.user_id == cand["id"]).first()
+                if not cand_prof:
+                    cand_prof = CandidateProfile(
+                        id=prof_id,
+                        user_id=cand["id"],
+                        experience_years=cand["experience_years"],
+                        technical_skills_json=cand["skills"],
+                        preferred_roles_json=cand["roles"],
+                        education_details_json=[{"degree": "Bachelor of Technology", "field": "Computer Science & Engineering"}],
+                        experience_summary_json=[],
+                        portfolio_links_json={"github": f"https://github.com/{cand['full_name'].lower().replace(' ', '')}"},
+                        profile_completed=True,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    db.add(cand_prof)
+                created_count += 1
+                logger.info("Seeded local demo candidate account: %s", cand_email)
 
     if created_count > 0:
         db.commit()
@@ -518,10 +528,13 @@ def _seed_default_users(db) -> int:
 
 
 def _ensure_bootstrap_admin(db) -> bool:
-    """Provision initial admin account from environment variables without hardcoding secrets."""
+    """Provision initial admin account from secret environment variables (forces password change on staging/prod)."""
     email = (settings.BOOTSTRAP_ADMIN_EMAIL or "").strip()
     password = (settings.BOOTSTRAP_ADMIN_PASSWORD or "").strip()
+    env_name = settings.ENVIRONMENT.strip().lower()
     if not email or not password:
+        if env_name in ("staging", "production"):
+            logger.warning("BOOTSTRAP_ADMIN_EMAIL/PASSWORD not set in %s — skipping admin bootstrap.", env_name)
         return False
 
     from backend.app.db.models import User
@@ -534,10 +547,11 @@ def _ensure_bootstrap_admin(db) -> bool:
         existing is not None
         and existing.role in ("admin", "super_admin")
         and existing.is_active
-        and verify_password(password, existing.password_hash)
     ):
+        # Never reset an already-provisioned admin password on restart (preserves password changes).
         return False
 
+    force_change = env_name in ("staging", "production")
     try:
         user = bootstrap_admin_user(
             db,
@@ -545,8 +559,14 @@ def _ensure_bootstrap_admin(db) -> bool:
             password=password,
             full_name=(settings.BOOTSTRAP_ADMIN_NAME or "PLUTO Administrator").strip(),
             role="super_admin",
+            must_change_password=force_change,
         )
-        logger.info("Provisioned bootstrap administrator account: %s (role=%s)", user.email, user.role)
+        logger.info(
+            "Provisioned bootstrap administrator account: %s (role=%s, must_change_password=%s)",
+            user.email,
+            user.role,
+            user.must_change_password,
+        )
         return True
     except Exception as exc:
         logger.error("Failed to provision bootstrap admin account: %s", exc)
