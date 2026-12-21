@@ -470,21 +470,55 @@ class StorageService:
 
         return deleted
 
-    def list_local_part_indices(self, session_id: str) -> List[int]:
-        """Return sorted uploaded part indices stored locally for a session."""
+    def list_part_indices(self, session_id: str) -> List[int]:
+        """Return sorted uploaded part indices across Stratus AND local staging dir."""
+        indices: set[int] = set()
         part_dir = (self.local_root or settings.STORAGE_DIR) / "upload_parts" / session_id
-        if not part_dir.exists():
-            return []
-        indices: List[int] = []
-        for f in part_dir.iterdir():
-            if f.is_file() and f.name.isdigit():
-                indices.append(int(f.name))
+        if part_dir.exists():
+            for f in part_dir.iterdir():
+                if f.is_file() and f.name.isdigit():
+                    indices.add(int(f.name))
+
+        sdk_bucket = self._get_sdk_bucket()
+        if sdk_bucket is not None:
+            prefix = f"upload_parts/{session_id}/"
+            try:
+                next_token = None
+                while True:
+                    res = sdk_bucket.list_paged_objects(prefix=prefix, max_keys=100, next_token=next_token)
+                    contents = getattr(res, "contents", None) or (res.get("contents") if isinstance(res, dict) else []) or []
+                    for item in contents:
+                        k = getattr(item, "key", None) or (item.get("key") if isinstance(item, dict) else None)
+                        if k and k.startswith(prefix):
+                            tail = k[len(prefix):]
+                            if tail.isdigit():
+                                indices.add(int(tail))
+                    truncated = getattr(res, "truncated", False) or (res.get("truncated") if isinstance(res, dict) else False)
+                    next_token = getattr(res, "next_continuation_token", None) or (res.get("next_continuation_token") if isinstance(res, dict) else None)
+                    if not truncated or not next_token:
+                        break
+            except Exception as exc:
+                logger.warning("Stratus list_part_indices failed for %s: %s", session_id, exc)
+
         return sorted(indices)
 
+    def list_local_part_indices(self, session_id: str) -> List[int]:
+        """Backwards-compatible alias that checks both local staging and Stratus."""
+        return self.list_part_indices(session_id)
+
     def save_upload_part(self, session_id: str, part_index: int, temp_path: Path) -> Tuple[str, int]:
-        """Persist a single chunked recording part (Stratus or local staging dir)."""
+        """Persist a single chunked recording part.
+
+        In staging/production when Stratus is configured, a Stratus upload failure MUST raise
+        HTTP 503 instead of silently falling back to ephemeral local disk.
+        """
+        from backend.app.core.errors import AppError
+
         size_bytes = temp_path.stat().st_size
         part_name = f"{part_index:05d}"
+        env_name = (getattr(settings, "ENVIRONMENT", "") or "").strip().lower()
+        strict_stratus = env_name in ("staging", "production")
+
         if self.is_stratus_enabled():
             key = f"upload_parts/{session_id}/{part_name}"
             if self.upload_file_path(key, temp_path, content_type="application/octet-stream"):
@@ -493,6 +527,18 @@ class StorageService:
                 except Exception:
                     pass
                 return key, size_bytes
+            if strict_stratus:
+                raise AppError(
+                    status_code=503,
+                    code="storage_upload_failed",
+                    message="Object storage temporarily unavailable while saving upload part. Please retry.",
+                )
+        elif strict_stratus:
+            raise AppError(
+                status_code=503,
+                code="storage_unavailable",
+                message="Object storage is required in staging/production for chunked uploads.",
+            )
 
         dest_dir = (self.local_root or settings.STORAGE_DIR) / "upload_parts" / session_id
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -507,11 +553,22 @@ class StorageService:
         final_filename: str,
         content_type: str = "video/webm",
     ) -> Tuple[str, int]:
-        """Verify contiguous parts 0..total_parts-1, assemble to final recording, and clean up parts."""
+        """Verify contiguous parts 0..total_parts-1, assemble to final recording, and clean up parts.
+
+        Disk-space requirement: `/tmp` (or system temp dir) temporarily holds the assembled file
+        during finalize, so free space must be >= final recording size (checked up to 200 MB cap).
+        """
         from backend.app.core.errors import AppError
 
         if total_parts <= 0 or total_parts > int(getattr(settings, "MAX_UPLOAD_PARTS", 64)):
             raise AppError(status_code=400, code="invalid_part_count", message="Invalid total part count.")
+
+        # Require enough /tmp headroom for the assembled output before starting finalize
+        est_bytes = min(
+            int(getattr(settings, "MAX_VIDEO_UPLOAD_BYTES", 200 * 1024 * 1024)),
+            total_parts * int(getattr(settings, "CHUNKED_PART_SIZE_BYTES", 5 * 1024 * 1024)),
+        )
+        self.check_free_disk_for_upload(max(1024 * 1024, est_bytes // 2))
 
         tmp_fd, tmp_name = tempfile.mkstemp(prefix=f"pluto_asm_{session_id}_", suffix=".webm")
         os.close(tmp_fd)

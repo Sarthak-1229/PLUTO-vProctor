@@ -46,6 +46,46 @@ def _cleanup_session(db, sid: str) -> None:
         db.commit()
 
 
+def test_save_upload_part_strict_503_in_production_when_stratus_fails(monkeypatch, tmp_path):
+    """In staging/production, failed Stratus part upload MUST raise 503 (never silent local fallback)."""
+    from backend.app.core.errors import AppError
+
+    svc = StorageService()
+    svc.local_root = tmp_path
+    part_file = tmp_path / "p0.part"
+    part_file.write_bytes(WEBM_MAGIC + b"abc")
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+
+    with patch.object(svc, "is_stratus_enabled", return_value=True), patch.object(
+        svc, "upload_file_path", return_value=False
+    ):
+        with pytest.raises(AppError) as exc_info:
+            svc.save_upload_part("sess_strict", 0, part_file)
+        assert exc_info.value.status_code == 503
+        assert not (tmp_path / "upload_parts" / "sess_strict" / "00000").exists()
+
+
+def test_list_part_indices_merges_local_and_stratus(tmp_path):
+    svc = StorageService()
+    svc.local_root = tmp_path
+    d = tmp_path / "upload_parts" / "sess_mix"
+    d.mkdir(parents=True)
+    (d / "00000").write_bytes(b"a")
+
+    class _FakeRes:
+        contents = [{"key": "upload_parts/sess_mix/00001"}, {"key": "upload_parts/sess_mix/00002"}]
+        truncated = False
+        next_continuation_token = None
+
+    class _FakeBucket:
+        def list_paged_objects(self, **_kw):
+            return _FakeRes()
+
+    with patch.object(svc, "_get_sdk_bucket", return_value=_FakeBucket()):
+        assert svc.list_part_indices("sess_mix") == [0, 1, 2]
+        assert svc.list_local_part_indices("sess_mix") == [0, 1, 2]
+
+
 def test_save_file_removes_local_copy_when_stratus_succeeds(tmp_path):
     """D-2: Stratus-backed save_file must leave NO local copy behind."""
     svc = StorageService()

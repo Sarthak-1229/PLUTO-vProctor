@@ -95,7 +95,7 @@ export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate
     try {
       const rec = new MediaRecorder(localStreamRef.current, {
         mimeType,
-        videoBitsPerSecond: 1200000, // 1.2 Mbps => ~9.5 MB/min (~95 MB per 10 min)
+        videoBitsPerSecond: 1500000, // 1.5 Mbps => ~117 MB per 10 min (83 MB headroom under 200 MB cap)
         audioBitsPerSecond: 64000,
       })
       rec.ondataavailable = (e) => {
