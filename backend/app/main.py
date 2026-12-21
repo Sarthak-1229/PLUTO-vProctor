@@ -163,6 +163,7 @@ from backend.app.routers.resume import router as resume_router
 from backend.app.routers.resumes import router as resumes_router
 from backend.app.routers.rooms import router as rooms_router
 from backend.app.routers.settings import router as settings_router
+from backend.app.routers.worker_media import router as worker_media_router
 
 app.include_router(auth_router)
 app.include_router(candidate_router)
@@ -179,6 +180,7 @@ app.include_router(interview_router)
 app.include_router(analysis_router)
 app.include_router(report_router)
 app.include_router(settings_router)
+app.include_router(worker_media_router)
 
 
 @app.post("/api/fixtures/save")

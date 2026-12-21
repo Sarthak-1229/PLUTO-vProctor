@@ -81,21 +81,30 @@ class AnalysisService:
             "error": curr.get("error"),
         }
 
-    async def run_analysis(self, session_id: str) -> Dict[str, Any]:
-        """Run video and audio pipelines concurrently and save deduction events to SQLite."""
+    async def run_analysis(
+        self,
+        session_id: str,
+        *,
+        video_path_override: Optional[Path] = None,
+        progress_hook: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Run video and audio pipelines concurrently and commit derived rows idempotently in ONE transaction."""
         db = SessionLocal()
+        session = None
         try:
             session = db.query(InterviewSession).filter(InterviewSession.id == session_id).first()
             if not session:
                 raise ValueError(f"Session '{session_id}' not found.")
 
             video_filename = session.video_filename or f"{session_id}_interview.webm"
-            video_path = settings.STORAGE_DIR / "recordings" / video_filename
-
-            if not video_path.exists():
-                alt_path = settings.STORAGE_DIR / video_filename
-                if alt_path.exists():
-                    video_path = alt_path
+            if video_path_override is not None:
+                video_path = Path(video_path_override)
+            else:
+                video_path = settings.STORAGE_DIR / "recordings" / video_filename
+                if not video_path.exists():
+                    alt_path = settings.STORAGE_DIR / video_filename
+                    if alt_path.exists():
+                        video_path = alt_path
 
             _analysis_status[session_id] = {
                 "status": "PROCESSING",
@@ -112,12 +121,22 @@ class AnalysisService:
                     _analysis_status[session_id]["video_progress"] = round(val, 2)
                     if val < 0.95:
                         _analysis_status[session_id]["stage"] = f"Analyzing video frames & gaze ({int(val * 100)}%)..."
+                if progress_hook is not None:
+                    try:
+                        progress_hook(video_progress=val, stage=f"Analyzing video frames & gaze ({int(val * 100)}%)...")
+                    except Exception:
+                        pass
 
             def update_audio_p(val: float):
                 if session_id in _analysis_status:
                     _analysis_status[session_id]["audio_progress"] = round(val, 2)
                     if val < 0.95:
                         _analysis_status[session_id]["stage"] = f"Transcribing audio & measuring pacing ({int(val * 100)}%)..."
+                if progress_hook is not None:
+                    try:
+                        progress_hook(audio_progress=val, stage=f"Transcribing audio & measuring pacing ({int(val * 100)}%)...")
+                    except Exception:
+                        pass
 
             # Check if video exists and has content
             if not video_path.exists() or video_path.stat().st_size < 100:
@@ -191,18 +210,24 @@ class AnalysisService:
                 audio_task = loop.run_in_executor(_executor, _run_audio)
                 video_res, audio_res = await asyncio.gather(video_task, audio_task)
 
-            # Save combined events to SQLite database while preserving client-side integrity events
+            # Idempotent single-transaction write (Amendment 3):
+            # Replace ALL prior server-generated proctoring events & derived report atomically at commit time
+            # (preserving client-side integrity events). If grading fails halfway, db.rollback() leaves no partial rows.
+            from backend.app.db.models import InterviewReport
             _CLIENT_INTEGRITY_TYPES = {"TAB_BLUR", "WINDOW_BLUR", "MULTIPLE_FACES_DETECTED"}
             combined_events = video_res.get("events", []) + audio_res.get("events", [])
-            if combined_events:
-                (
-                    db.query(ProctoringEvent)
-                    .filter(
-                        ProctoringEvent.session_id == session_id,
-                        ~ProctoringEvent.type.in_(_CLIENT_INTEGRITY_TYPES),
-                    )
-                    .delete(synchronize_session=False)
+
+            (
+                db.query(ProctoringEvent)
+                .filter(
+                    ProctoringEvent.session_id == session_id,
+                    ~ProctoringEvent.type.in_(_CLIENT_INTEGRITY_TYPES),
                 )
+                .delete(synchronize_session=False)
+            )
+            db.query(InterviewReport).filter(InterviewReport.session_id == session_id).delete(synchronize_session=False)
+
+            if combined_events:
                 for ev in combined_events:
                     event_row = ProctoringEvent(
                         session_id=session_id,
@@ -216,30 +241,27 @@ class AnalysisService:
                     )
                     db.add(event_row)
             else:
-                existing_count = db.query(ProctoringEvent).filter(ProctoringEvent.session_id == session_id).count()
-                if existing_count == 0:
-                    session_questions_check = (
-                        db.query(SessionQuestion)
-                        .filter(SessionQuestion.session_id == session_id)
-                        .order_by(SessionQuestion.order_index)
-                        .all()
-                    )
-                    for sq in session_questions_check:
-                        if not sq.transcript or len(sq.transcript.strip().split()) < 3:
-                            t = float(sq.start_time_sec if sq.start_time_sec is not None else (sq.order_index * 45.0 + 10.0))
-                            db.add(ProctoringEvent(
-                                session_id=session_id,
-                                t_start=t,
-                                t_end=t + 4.0,
-                                category="Participation",
-                                type="QUESTION_SKIPPED",
-                                severity="HIGH",
-                                points_deducted=5.0,
-                                reason=f"Question {sq.order_index + 1} skipped — zero verbal response recorded",
-                            ))
-            db.commit()
+                session_questions_check = (
+                    db.query(SessionQuestion)
+                    .filter(SessionQuestion.session_id == session_id)
+                    .order_by(SessionQuestion.order_index)
+                    .all()
+                )
+                for sq in session_questions_check:
+                    if not sq.transcript or len(sq.transcript.strip().split()) < 3:
+                        t = float(sq.start_time_sec if sq.start_time_sec is not None else (sq.order_index * 45.0 + 10.0))
+                        db.add(ProctoringEvent(
+                            session_id=session_id,
+                            t_start=t,
+                            t_end=t + 4.0,
+                            category="Participation",
+                            type="QUESTION_SKIPPED",
+                            severity="HIGH",
+                            points_deducted=5.0,
+                            reason=f"Question {sq.order_index + 1} skipped — zero verbal response recorded",
+                        ))
 
-            # Evaluate questions using authoritative ASR pipeline transcript and timestamps
+            # Evaluate questions using authoritative ASR pipeline transcript and timestamps (same transaction!)
             from backend.app.services.answer_eval_service import answer_eval_service
             session_questions = (
                 db.query(SessionQuestion)
@@ -308,6 +330,7 @@ class AnalysisService:
             return final_result
 
         except Exception as e:
+            db.rollback()
             print(f"Error in run_analysis for {session_id}: {e}")
             _analysis_status[session_id] = {
                 "status": "FAILED",
@@ -315,10 +338,13 @@ class AnalysisService:
                 "audio_progress": 0.0,
                 "error": str(e),
             }
-            if session:
-                session.interview_status = "FAILED"
-                db.commit()
-            return {"status": "FAILED", "error": str(e)}
+            if session is not None:
+                try:
+                    session.interview_status = "FAILED"
+                    db.commit()
+                except Exception:
+                    db.rollback()
+            raise
         finally:
             db.close()
 

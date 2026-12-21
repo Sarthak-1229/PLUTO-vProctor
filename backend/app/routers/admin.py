@@ -30,13 +30,21 @@ router = APIRouter(prefix="/api/admin", tags=["Administration"])
 def admin_health_detail(
     refresh_models: bool = Query(default=False),
     _admin: User = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
 ):
-    """Admin-only diagnostic health detail: LLM/ASR status, embedding backend, and fallback counts."""
+    """Admin-only diagnostic health detail: LLM/ASR status, embedding backend, fallback counts, and worker queue metrics."""
+    from backend.app.services.durable_job_queue import get_queue_and_worker_health
     from backend.app.services.health_telemetry import health_telemetry
 
     if refresh_models:
         health_telemetry.check_llm_models_sync()
-    return health_telemetry.snapshot()
+    payload = health_telemetry.snapshot()
+    payload["queue"] = get_queue_and_worker_health(db)
+    # Also surface top-level fields requested for dashboards/alerts
+    payload["worker_alive"] = payload["queue"]["worker_alive"]
+    payload["oldest_queued_job_age"] = payload["queue"]["oldest_queued_job_age"]
+    payload["worker_alert"] = payload["queue"]["worker_alert"]
+    return payload
 
 
 class ClaimLegacySessionRequest(BaseModel):
