@@ -131,3 +131,109 @@ def test_migrate_sqlite_to_postgres_dry_run_and_copy_preserves_ids(tmp_path):
     # Refuses to overwrite non-empty target without explicit --truncate
     with pytest.raises(RuntimeError, match="non-empty"):
         migrate_database(src_db, dst_url, dry_run=False, truncate=False)
+
+
+@pytest.mark.skipif(
+    not __import__("os").environ.get("TEST_POSTGRES_URL"),
+    reason="Set TEST_POSTGRES_URL to run live PostgreSQL 16 migration script + sequence sync verification.",
+)
+def test_postgres_migration_script_live_roundtrip(tmp_path):
+    """Live PostgreSQL 16 end-to-end test: dry-run, real copy, JSON/bool fidelity, and ID sequence sync."""
+    import json
+    import os
+    from sqlalchemy import text
+
+    pg_url = normalize_database_url(os.environ["TEST_POSTGRES_URL"])
+    src_db = tmp_path / "live_pg_src.db"
+    src_url = f"sqlite:///{src_db.as_posix()}"
+
+    src_cfg = Config(str(ALEMBIC_INI), stdout=io.StringIO())
+    src_cfg.set_main_option("sqlalchemy.url", src_url)
+    command.upgrade(src_cfg, "head")
+
+    pg_cfg = Config(str(ALEMBIC_INI), stdout=io.StringIO())
+    pg_cfg.set_main_option("sqlalchemy.url", pg_url)
+    command.downgrade(pg_cfg, "base")
+    command.upgrade(pg_cfg, "head")
+
+    conn = sqlite3.connect(str(src_db))
+    conn.execute(
+        "INSERT INTO companies (id, name, industry, description) VALUES ('comp_pg', 'PG Co', 'Software', 'Test')"
+    )
+    conn.execute(
+        "INSERT INTO jobs (id, title, company, company_id, required_skills, preferred_skills, min_experience_years, education_levels, skill_weights, question_domains, pass_threshold) "
+        "VALUES ('job_pg', 'Data Engineer', 'PG Co', 'comp_pg', ?, '[]', 1, '[]', '{}', ?, 0.6)",
+        (json.dumps(["Python", "PostgreSQL"]), json.dumps(["Databases"])),
+    )
+    conn.execute(
+        "INSERT INTO users (id, email, password_hash, full_name, role, is_active, email_verified, must_change_password, failed_login_attempts, token_version) "
+        "VALUES ('usr_pg', 'pg@example.com', 'hash_pg', 'PG User', 'candidate', 1, 1, 1, 0, 0)"
+    )
+    conn.execute(
+        "INSERT INTO resumes (id, user_id, original_filename, stored_key, mime_type, size_bytes, sha256_hash, is_default) "
+        "VALUES ('res_pg', 'usr_pg', 'cv.pdf', 'resumes/res_pg.pdf', 'application/pdf', 1024, 'abc123', 1)"
+    )
+    conn.execute(
+        "INSERT INTO sessions (id, job_id, candidate_user_id, candidate_name, interview_mode, screening_fit, screening_status, screening_details, interview_status) "
+        "VALUES ('sess_pg', 'job_pg', 'usr_pg', 'PG User', 'self_practice', 82.5, 'PASSED', ?, 'ANALYZED')",
+        (json.dumps({"matched": ["Python"], "nested": {"ok": True}}),),
+    )
+    conn.execute(
+        "INSERT INTO proctoring_events (id, session_id, t_start, t_end, category, type, severity, points_deducted, reason) "
+        "VALUES (42, 'sess_pg', 1.0, 3.0, 'Eye Contact', 'LOOK_AWAY', 'LOW', 1.0, 'Sample event')"
+    )
+    conn.execute(
+        "INSERT INTO reports (id, session_id, overall_score, grade, readiness_label, category_scores, summary) "
+        "VALUES (10, 'sess_pg', 84.0, 'A', 'Ready', ?, ?)",
+        (json.dumps({"technical": 85}), json.dumps({"domain_breakdown": [{"domain": "Databases", "score": 85}]})),
+    )
+    conn.commit()
+    conn.close()
+
+    # Dry-run writes nothing
+    dry = migrate_database(src_db, pg_url, dry_run=True)
+    assert dry["users"]["source"] == 1 and dry["users"]["target"] == -1
+
+    # Real copy preserves counts and IDs
+    report = migrate_database(src_db, pg_url, dry_run=False, truncate=True)
+    for tbl in ("companies", "jobs", "users", "resumes", "sessions", "proctoring_events", "reports"):
+        assert report[tbl] == {"source": 1, "target": 1}, f"Mismatch on {tbl}: {report[tbl]}"
+
+    eng = create_engine(pg_url)
+    try:
+        with eng.begin() as pg_conn:
+            u = pg_conn.execute(
+                text("SELECT is_active, must_change_password FROM users WHERE id = 'usr_pg'")
+            ).fetchone()
+            assert u[0] is True and u[1] is True
+
+            s = pg_conn.execute(
+                text("SELECT screening_details FROM sessions WHERE id = 'sess_pg'")
+            ).fetchone()
+            assert s[0]["nested"]["ok"] is True
+
+            # Verify sequence sync: new autoincrement inserts must NOT collide with id=42 / id=10
+            new_ev_id = pg_conn.execute(
+                text(
+                    "INSERT INTO proctoring_events (session_id, t_start, t_end, category, type, severity, points_deducted, reason) "
+                    "VALUES ('sess_pg', 4.0, 5.0, 'Eye Contact', 'LOOK_AWAY', 'LOW', 0.5, 'Post-migration') RETURNING id"
+                )
+            ).scalar()
+            assert int(new_ev_id) > 42
+
+            # Refuses second report on same session only if session_id reused; insert second session+report for PK check
+            pg_conn.execute(
+                text(
+                    "INSERT INTO sessions (id, job_id, candidate_user_id, candidate_name, interview_mode, screening_fit, screening_status, interview_status) "
+                    "VALUES ('sess_pg_2', 'job_pg', 'usr_pg', 'PG User', 'self_practice', 70.0, 'PASSED', 'ANALYZED')"
+                )
+            )
+            new_rep_id = pg_conn.execute(
+                text(
+                    "INSERT INTO reports (session_id, overall_score, grade, readiness_label, category_scores, summary) "
+                    "VALUES ('sess_pg_2', 75.0, 'B', 'Ready', '{}'::json, '{}'::json) RETURNING id"
+                )
+            ).scalar()
+            assert int(new_rep_id) > 10
+    finally:
+        eng.dispose()
