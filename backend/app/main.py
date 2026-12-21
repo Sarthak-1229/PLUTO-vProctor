@@ -113,7 +113,7 @@ class CatalystContextMiddleware(BaseHTTPMiddleware):
             if fwd_host and (".catalystappsail." in fwd_host or ".catalystserverless." in fwd_host):
                 fwd_proto = "https"
             origin = f"{fwd_proto}://{fwd_host}" if fwd_host else ""
-            if capture_catalyst_headers(request.headers, origin_url=origin):
+            if capture_catalyst_headers(request.headers, origin_url=origin) and settings.sqlite_stratus_sync_enabled:
                 ensure_stratus_db_restored_once()
         except Exception:
             pass
@@ -122,7 +122,8 @@ class CatalystContextMiddleware(BaseHTTPMiddleware):
 
         try:
             if (
-                request.method in {"POST", "PUT", "PATCH", "DELETE"}
+                settings.sqlite_stratus_sync_enabled
+                and request.method in {"POST", "PUT", "PATCH", "DELETE"}
                 and request.url.path.startswith("/api/")
                 and 200 <= response.status_code < 300
             ):

@@ -7,7 +7,7 @@ to prevent magic numbers in business logic.
 import os
 import secrets
 from pathlib import Path
-from typing import Any, Dict, List, Literal
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -133,6 +133,26 @@ class Settings(BaseSettings):
         if _IN_CATALYST_APPSAIL
         else f"sqlite:///{Path(__file__).resolve().parent / 'pluto.db'}"
     )
+    DB_POOL_SIZE: int = Field(default=10, ge=1, le=100)
+    DB_MAX_OVERFLOW: int = Field(default=10, ge=0, le=100)
+    DB_POOL_RECYCLE: int = Field(default=1800, ge=60, le=86400)
+    # SQLite snapshot sync & Catalyst Data Store mirror are opt-in on PostgreSQL (off by default on PG).
+    ENABLE_SQLITE_STRATUS_SYNC: bool = True
+    ENABLE_DATASTORE_MIRROR: Optional[bool] = None
+
+    @property
+    def is_sqlite(self) -> bool:
+        return (self.DATABASE_URL or "").strip().lower().startswith("sqlite")
+
+    @property
+    def sqlite_stratus_sync_enabled(self) -> bool:
+        return self.is_sqlite and bool(self.ENABLE_SQLITE_STRATUS_SYNC)
+
+    @property
+    def datastore_mirror_enabled(self) -> bool:
+        if self.ENABLE_DATASTORE_MIRROR is not None:
+            return bool(self.ENABLE_DATASTORE_MIRROR)
+        return self.is_sqlite
 
     # LLM Settings (Ollama - Local Offline Inference / Cloud OpenAI-Compatible)
     OLLAMA_BASE_URL: str = "http://localhost:11434"

@@ -40,7 +40,9 @@ STRATUS_DB_KEY = "db_snapshots/pluto.db"
 
 
 def _resolve_sqlite_file_path() -> Optional[Path]:
-    """Return local filesystem Path for file-backed SQLite DATABASE_URL, else None."""
+    """Return local filesystem Path for file-backed SQLite DATABASE_URL when snapshot sync is enabled."""
+    if not getattr(settings, "sqlite_stratus_sync_enabled", True):
+        return None
     url = (settings.DATABASE_URL or "").strip()
     if not url.startswith("sqlite:///"):
         return None
@@ -183,7 +185,7 @@ def ensure_stratus_db_restored_once() -> bool:
     Runs at most once per container lifetime.
     """
     global _STRATUS_RESTORE_ATTEMPTED
-    if _STRATUS_RESTORE_ATTEMPTED or not _should_auto_seed():
+    if _STRATUS_RESTORE_ATTEMPTED or not _should_auto_seed() or not settings.sqlite_stratus_sync_enabled:
         return False
 
     with _STRATUS_RESTORE_LOCK:
@@ -304,7 +306,7 @@ def sync_sqlite_to_stratus() -> bool:
 def schedule_stratus_sync(*, force: bool = False) -> None:
     """Trigger a debounced non-blocking SQLite snapshot sync to Zoho Cloud when active."""
     global _LAST_SYNC_MONO
-    if not _should_auto_seed():
+    if not _should_auto_seed() or not settings.sqlite_stratus_sync_enabled:
         return
     try:
         from backend.app.services.catalyst_context import has_catalyst_headers

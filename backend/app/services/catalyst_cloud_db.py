@@ -397,6 +397,9 @@ def _sanitize_zcql_literal(value: str) -> str:
 
 def lookup_user_in_datastore(email: str) -> Optional[Dict[str, Any]]:
     """Query Zoho Catalyst Data Store PlutoUsers table for user credentials & profile."""
+    from backend.app.config import settings
+    if not settings.datastore_mirror_enabled:
+        return None
     clean_email = (email or "").strip().lower()
     if not clean_email or len(clean_email) > 254 or any(c in clean_email for c in ";\r\n\x00"):
         return None
@@ -573,6 +576,9 @@ def mirror_row_to_datastore(table_name: str, row_data: Dict[str, Any], unique_co
 
 def mirror_async(table_name: str, row_data: Dict[str, Any], unique_col: str, unique_val: str) -> None:
     """Fire-and-forget background Data Store mirror so API latency stays unaffected."""
+    from backend.app.config import settings
+    if not settings.datastore_mirror_enabled:
+        return
     threading.Thread(
         target=mirror_row_to_datastore,
         args=(table_name, row_data, unique_col, unique_val),
@@ -582,6 +588,9 @@ def mirror_async(table_name: str, row_data: Dict[str, Any], unique_col: str, uni
 
 def sync_all_users_to_datastore() -> int:
     """Scan local SQLite users and mirror any records into Zoho Data Store PlutoUsers table if columns exist."""
+    from backend.app.config import settings
+    if not settings.datastore_mirror_enabled:
+        return 0
     catalyst_app = get_catalyst_app(scope="admin")
     if catalyst_app is None:
         return 0

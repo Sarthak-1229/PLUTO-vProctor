@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -79,6 +80,9 @@ class Question(Base):
 class InterviewSession(Base):
     """Candidate mock interview session lifecycle."""
     __tablename__ = "sessions"
+    __table_args__ = (
+        Index("ix_sessions_candidate_user_id_created_at", "candidate_user_id", "created_at"),
+    )
 
     id = Column(String(64), primary_key=True)
     job_id = Column(String(64), ForeignKey("jobs.id"), nullable=False)
@@ -127,6 +131,9 @@ class SessionQuestion(Base):
 class ProctoringEvent(Base):
     """Proctoring violation deduction event."""
     __tablename__ = "proctoring_events"
+    __table_args__ = (
+        Index("ix_proctoring_events_session_id_t_start", "session_id", "t_start"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     session_id = Column(String(64), ForeignKey("sessions.id"), nullable=False, index=True)
@@ -468,6 +475,9 @@ class RoomEvent(Base):
 class ExternalJobPosting(Base):
     """Cached live job postings fetched from free public/open-source job board APIs."""
     __tablename__ = "external_job_postings"
+    __table_args__ = (
+        Index("ix_external_job_postings_active_mapped", "is_active", "mapped_job_id"),
+    )
 
     id = Column(String(96), primary_key=True)
     source = Column(String(40), nullable=False, index=True)  # arbeitnow, remotive, jobicy, themuse
