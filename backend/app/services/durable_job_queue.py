@@ -387,6 +387,9 @@ def get_queue_and_worker_health(db: Session) -> Dict[str, Any]:
     queue_depth = db.query(ProcessingJob).filter(ProcessingJob.status.in_(("QUEUED", "RETRYING"))).count()
     running = db.query(ProcessingJob).filter(ProcessingJob.status == "RUNNING").count()
     completed_total = db.query(ProcessingJob).filter(ProcessingJob.status == "COMPLETED").count()
+    failed_total = db.query(ProcessingJob).filter(ProcessingJob.status == "FAILED").count()
+    total_jobs = db.query(ProcessingJob).count()
+    failure_rate_pct = round((failed_total / total_jobs) * 100.0, 2) if total_jobs > 0 else 0.0
     failed_24h = (
         db.query(ProcessingJob)
         .filter(ProcessingJob.status == "FAILED", ProcessingJob.completed_at >= day_ago)
@@ -428,7 +431,10 @@ def get_queue_and_worker_health(db: Session) -> Dict[str, Any]:
         "worker_alert": worker_alert,
         "queue_depth": queue_depth,
         "running": running,
+        "total_jobs": total_jobs,
         "completed_total": completed_total,
+        "failed_total": failed_total,
+        "failure_rate_pct": failure_rate_pct,
         "failed_in_24h": failed_24h,
         "median_job_duration_sec": median_dur,
     }

@@ -10,6 +10,7 @@ import {
   setAccessToken,
 } from './utils/authClient'
 import { uploadRecordingChunked } from './utils/chunkedUpload'
+import { classifyAnalysisStatus, nextPollDelayMs, POLL_MAX_CONSECUTIVE_ERRORS } from './utils/processingState'
 import { Navbar } from './components/Navbar'
 import { BrowserSupportBanner } from './components/BrowserSupportBanner'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -517,54 +518,110 @@ function MainApp() {
         throw new Error(`Failed to start analysis pipeline (HTTP ${runRes.status}).`)
       }
 
-      // Poll analysis status
-      pollAnalysisStatus()
+      // Poll analysis status with backoff
+      pollAnalysisStatus(0, 0)
     } catch (e) {
       console.error('Recording upload error:', e)
       setProcessingStatus({
+        viewState: 'failed',
         stage: `Upload failed: ${e?.message || 'network error'}. Please check connection and retry.`,
+        error: e?.message || 'network error',
         video_pct: 0,
         audio_pct: 0,
       })
     }
   }
 
-  // Poll analysis status
-  const pollAnalysisStatus = () => {
-    let failCount = 0
-    const interval = setInterval(async () => {
+  const pollTimerRef = useRef(null)
+
+  const stopPolling = () => {
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+  }
+
+  useEffect(() => () => stopPolling(), [])
+
+  // Retry failed or stalled analysis (P3 / FE-1)
+  const handleRetryAnalysis = async () => {
+    if (!sessionId) return
+    stopPolling()
+    setProcessingStatus({ viewState: 'running', stage: 'Re-queueing analysis job...', video_pct: 0, audio_pct: 0, error: null })
+    try {
+      const res = await authFetch(`/api/analysis/${sessionId}/retry`, { method: 'POST' })
+      if (!res.ok) throw new Error(`Retry request failed (HTTP ${res.status}).`)
+      pollAnalysisStatus(0, 0)
+    } catch (err) {
+      setProcessingStatus({
+        viewState: 'failed',
+        stage: 'Could not retry analysis.',
+        error: err?.message || 'Retry failed.',
+        video_pct: 0,
+        audio_pct: 0,
+      })
+    }
+  }
+
+  // Poll analysis status with exponential backoff (1.5s -> 5s); NEVER silently load report on errors/FAILED
+  const pollAnalysisStatus = (attempt = 0, failCount = 0) => {
+    stopPolling()
+    const delay = nextPollDelayMs(attempt)
+    pollTimerRef.current = setTimeout(async () => {
       try {
         const res = await authFetch(`/api/analysis/${sessionId}/status`)
         if (res.ok) {
-          failCount = 0
           const status = await res.json()
           const vPct = status.video_pct !== undefined ? status.video_pct : Math.round((status.video_progress || 0) * 100)
           const aPct = status.audio_pct !== undefined ? status.audio_pct : Math.round((status.audio_progress || 0) * 100)
+          const classified = classifyAnalysisStatus(status)
           setProcessingStatus({
-            stage: status.stage || 'Analyzing multimodal video & audio telemetry...',
+            viewState: classified.viewState,
+            stage: classified.message,
+            error: status.error || (classified.viewState === 'failed' ? classified.message : null),
             video_pct: vPct,
             audio_pct: aPct,
           })
 
-          if (status.status === 'COMPLETED' || (vPct >= 100 && aPct >= 100)) {
-            clearInterval(interval)
+          if (classified.viewState === 'completed') {
+            stopPolling()
             loadFinalReport()
+            return
           }
+          if (classified.terminal) {
+            stopPolling()
+            return
+          }
+          pollAnalysisStatus(attempt + 1, 0)
         } else {
-          failCount++
-          if (failCount > 6) {
-            clearInterval(interval)
-            loadFinalReport()
+          const nextFails = failCount + 1
+          if (nextFails >= POLL_MAX_CONSECUTIVE_ERRORS) {
+            stopPolling()
+            setProcessingStatus((prev) => ({
+              ...prev,
+              viewState: 'failed',
+              stage: 'Unable to check analysis status.',
+              error: `Status polling failed after ${nextFails} attempts (HTTP ${res.status}).`,
+            }))
+            return
           }
+          pollAnalysisStatus(attempt + 1, nextFails)
         }
       } catch (e) {
-        failCount++
-        if (failCount > 6) {
-          clearInterval(interval)
-          loadFinalReport()
+        const nextFails = failCount + 1
+        if (nextFails >= POLL_MAX_CONSECUTIVE_ERRORS) {
+          stopPolling()
+          setProcessingStatus((prev) => ({
+            ...prev,
+            viewState: 'failed',
+            stage: 'Network error while checking analysis status.',
+            error: e?.message || 'Status polling stopped due to repeated network errors.',
+          }))
+          return
         }
+        pollAnalysisStatus(attempt + 1, nextFails)
       }
-    }, 1500)
+    }, delay)
   }
 
   // Load final evaluation report
@@ -845,6 +902,7 @@ function MainApp() {
                 <ProcessingStep
                   processingStatus={processingStatus}
                   sessionId={sessionId}
+                  onRetryAnalysis={handleRetryAnalysis}
                 />
               )}
 
