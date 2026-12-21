@@ -15,9 +15,11 @@ from __future__ import annotations
 import datetime
 import logging
 import os
+import shutil
+import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -45,7 +47,7 @@ class StorageService:
     """Manages file storage across local disk and Zoho Catalyst Stratus."""
 
     def __init__(self):
-        self.local_root = settings.STORAGE_DIR
+        self._local_root_override: Optional[Path] = None
         self.stratus_endpoint = settings.STRATUS_ENDPOINT.rstrip("/")
         self.stratus_bucket = settings.STRATUS_BUCKET.strip()
         self.stratus_access_key = settings.STRATUS_ACCESS_KEY.strip()
@@ -64,6 +66,14 @@ class StorageService:
         self._last_download_key: Optional[str] = None
         self._last_download_bytes: int = 0
         self._last_download_at: Optional[str] = None
+
+    @property
+    def local_root(self) -> Path:
+        return self._local_root_override if self._local_root_override is not None else settings.STORAGE_DIR
+
+    @local_root.setter
+    def local_root(self, value: Optional[Path]) -> None:
+        self._local_root_override = value
 
     def _bucket_name(self) -> str:
         return (self.stratus_bucket or settings.STRATUS_BUCKET or "pluto-storage").strip()
@@ -293,20 +303,269 @@ class StorageService:
         return False
 
     def save_file(self, subfolder: str, filename: str, content: bytes) -> str:
-        """Persist a file locally and replicate to Zoho Stratus if configured.
+        """Persist a file to Zoho Stratus (removing local temp copy) or local disk when offline.
 
-        Returns the relative key (e.g., 'recordings/sess_123.webm') when Stratus is active,
-        or local path string otherwise.
+        Fixes D-2: when Stratus is enabled and upload succeeds, NO local copy is left on /tmp disk.
         """
-        local_path = self._get_local_path(subfolder, filename)
-        local_path.write_bytes(content)
-
         if self.is_stratus_enabled():
             key = f"{subfolder}/{filename}"
             if self.upload_raw_bytes(key, content):
+                # Clean up any stale local copy if present
+                stale = (self.local_root or settings.STORAGE_DIR) / subfolder / filename
+                try:
+                    stale.unlink(missing_ok=True)
+                except Exception:
+                    pass
                 return key
 
+        local_path = self._get_local_path(subfolder, filename)
+        local_path.write_bytes(content)
         return str(local_path)
+
+    def check_free_disk_for_upload(self, required_bytes: int, target_dir: Optional[Path] = None) -> None:
+        """Guard against filling ephemeral disk; raises HTTP 503 if free < ratio * required_bytes."""
+        from backend.app.core.errors import AppError
+
+        check_dir = target_dir or Path(tempfile.gettempdir())
+        check_dir.mkdir(parents=True, exist_ok=True)
+        free_bytes = shutil.disk_usage(str(check_dir)).free
+        min_required = int(max(1, required_bytes) * float(getattr(settings, "UPLOAD_MIN_FREE_DISK_RATIO", 2.0)))
+        if free_bytes < min_required:
+            raise AppError(
+                status_code=503,
+                code="insufficient_disk_space",
+                message="Server storage is temporarily low. Please retry upload shortly.",
+                details={"free_bytes": free_bytes, "min_required_bytes": min_required},
+            )
+
+    def upload_file_path(
+        self,
+        key: str,
+        local_path: Path,
+        content_type: str = "application/octet-stream",
+    ) -> bool:
+        """Stream a file from disk directly to Zoho Stratus using a BufferedReader (no full RAM copy)."""
+        sdk_bucket = self._get_sdk_bucket()
+        size_bytes = local_path.stat().st_size if local_path.exists() else 0
+        if sdk_bucket is not None:
+            try:
+                with open(local_path, "rb") as fh:
+                    sdk_bucket.put_object(
+                        key,
+                        fh,
+                        options={"overwrite": "true", "content_type": content_type},
+                    )
+                self._last_error = None
+                self._last_upload_key = key
+                self._last_upload_bytes = size_bytes
+                self._last_upload_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                return True
+            except Exception as exc:
+                self._last_error = f"stream put_object failed for {key}: {exc}"
+                logger.warning("Catalyst SDK Stratus streaming put_object failed for %s: %s", key, exc)
+
+        if self.is_rest_stratus_enabled():
+            try:
+                url = f"{self._endpoint()}/{self._bucket_name()}/{key}"
+                headers = {"Content-Type": content_type, "x-amz-acl": "private"}
+                auth = None
+                if self._secret_key():
+                    auth = (self._access_key(), self._secret_key())
+                elif self._access_key():
+                    headers["Authorization"] = f"Zoho-oauthtoken {self._access_key()}"
+
+                def _file_iter():
+                    with open(local_path, "rb") as fh:
+                        while True:
+                            chunk = fh.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            yield chunk
+
+                with httpx.Client(timeout=120.0) as client:
+                    resp = client.put(url, content=_file_iter(), headers=headers, auth=auth)
+                    return resp.status_code in {200, 201, 204}
+            except Exception as exc:
+                logger.warning("Stratus REST streaming upload failed for %s: %s", key, exc)
+
+        return False
+
+    def save_file_from_path(
+        self,
+        subfolder: str,
+        filename: str,
+        temp_path: Path,
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        """Store an uploaded temp file to Stratus (deleting temp) or move to local storage dir."""
+        if self.is_stratus_enabled():
+            key = f"{subfolder}/{filename}"
+            if self.upload_file_path(key, temp_path, content_type=content_type):
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                return key
+
+        dest = self._get_local_path(subfolder, filename)
+        shutil.move(str(temp_path), str(dest))
+        return str(dest)
+
+    def delete_prefix(self, prefix: str) -> int:
+        """Delete all local and Stratus objects matching a prefix (GDPR erasure / retention / part cleanup)."""
+        clean_prefix = prefix.strip("/")
+        if not clean_prefix:
+            return 0
+        deleted = 0
+
+        # 1. Local disk cleanup
+        root = self.local_root or settings.STORAGE_DIR
+        parts = clean_prefix.split("/", 1)
+        if parts:
+            base_dir = root / parts[0]
+            if base_dir.exists():
+                sub_prefix = parts[1] if len(parts) > 1 else ""
+                for candidate in list(base_dir.rglob("*")):
+                    if candidate.is_file():
+                        rel = candidate.relative_to(base_dir).as_posix()
+                        if not sub_prefix or rel.startswith(sub_prefix):
+                            try:
+                                candidate.unlink()
+                                deleted += 1
+                            except Exception as exc:
+                                logger.warning("Local prefix delete failed for %s: %s", candidate, exc)
+                # Remove empty subdirs inside upload_parts
+                for d in sorted(base_dir.rglob("*"), reverse=True):
+                    if d.is_dir():
+                        try:
+                            d.rmdir()
+                        except OSError:
+                            pass
+
+        # 2. Stratus cleanup
+        sdk_bucket = self._get_sdk_bucket()
+        if sdk_bucket is not None:
+            try:
+                next_token = None
+                while True:
+                    res = sdk_bucket.list_paged_objects(prefix=clean_prefix, max_keys=100, next_token=next_token)
+                    contents = getattr(res, "contents", None) or (res.get("contents") if isinstance(res, dict) else []) or []
+                    keys = []
+                    for item in contents:
+                        k = getattr(item, "key", None) or (item.get("key") if isinstance(item, dict) else None)
+                        if k:
+                            keys.append(k)
+                    for k in keys:
+                        try:
+                            sdk_bucket.delete_object(k)
+                            deleted += 1
+                        except Exception as exc:
+                            logger.warning("Stratus prefix delete failed for %s: %s", k, exc)
+                    truncated = getattr(res, "truncated", False) or (res.get("truncated") if isinstance(res, dict) else False)
+                    next_token = getattr(res, "next_continuation_token", None) or (res.get("next_continuation_token") if isinstance(res, dict) else None)
+                    if not truncated or not next_token:
+                        break
+            except Exception as exc:
+                logger.warning("Stratus list_paged_objects failed for prefix %s: %s", clean_prefix, exc)
+
+        return deleted
+
+    def list_local_part_indices(self, session_id: str) -> List[int]:
+        """Return sorted uploaded part indices stored locally for a session."""
+        part_dir = (self.local_root or settings.STORAGE_DIR) / "upload_parts" / session_id
+        if not part_dir.exists():
+            return []
+        indices: List[int] = []
+        for f in part_dir.iterdir():
+            if f.is_file() and f.name.isdigit():
+                indices.append(int(f.name))
+        return sorted(indices)
+
+    def save_upload_part(self, session_id: str, part_index: int, temp_path: Path) -> Tuple[str, int]:
+        """Persist a single chunked recording part (Stratus or local staging dir)."""
+        size_bytes = temp_path.stat().st_size
+        part_name = f"{part_index:05d}"
+        if self.is_stratus_enabled():
+            key = f"upload_parts/{session_id}/{part_name}"
+            if self.upload_file_path(key, temp_path, content_type="application/octet-stream"):
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                return key, size_bytes
+
+        dest_dir = (self.local_root or settings.STORAGE_DIR) / "upload_parts" / session_id
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / part_name
+        shutil.move(str(temp_path), str(dest))
+        return str(dest), size_bytes
+
+    def assemble_upload_parts(
+        self,
+        session_id: str,
+        total_parts: int,
+        final_filename: str,
+        content_type: str = "video/webm",
+    ) -> Tuple[str, int]:
+        """Verify contiguous parts 0..total_parts-1, assemble to final recording, and clean up parts."""
+        from backend.app.core.errors import AppError
+
+        if total_parts <= 0 or total_parts > int(getattr(settings, "MAX_UPLOAD_PARTS", 64)):
+            raise AppError(status_code=400, code="invalid_part_count", message="Invalid total part count.")
+
+        tmp_fd, tmp_name = tempfile.mkstemp(prefix=f"pluto_asm_{session_id}_", suffix=".webm")
+        os.close(tmp_fd)
+        assembled_path = Path(tmp_name)
+        total_bytes = 0
+        max_bytes = int(getattr(settings, "MAX_VIDEO_UPLOAD_BYTES", 200 * 1024 * 1024))
+
+        try:
+            with open(assembled_path, "wb") as out_fh:
+                for idx in range(total_parts):
+                    part_name = f"{idx:05d}"
+                    local_part = (self.local_root or settings.STORAGE_DIR) / "upload_parts" / session_id / part_name
+                    if local_part.exists():
+                        with open(local_part, "rb") as in_fh:
+                            while True:
+                                buf = in_fh.read(1024 * 1024)
+                                if not buf:
+                                    break
+                                total_bytes += len(buf)
+                                if total_bytes > max_bytes:
+                                    raise AppError(
+                                        status_code=413,
+                                        code="recording_too_large",
+                                        message=f"Recording exceeds maximum permitted size of {max_bytes // (1024 * 1024)} MB.",
+                                    )
+                                out_fh.write(buf)
+                    elif self.is_stratus_enabled():
+                        data = self.download_raw_bytes(f"upload_parts/{session_id}/{part_name}")
+                        if data is None:
+                            raise AppError(
+                                status_code=400,
+                                code="missing_upload_part",
+                                message=f"Missing upload part {idx}. Please retry uploading that part.",
+                            )
+                        total_bytes += len(data)
+                        if total_bytes > max_bytes:
+                            raise AppError(
+                                status_code=413,
+                                code="recording_too_large",
+                                message=f"Recording exceeds maximum permitted size of {max_bytes // (1024 * 1024)} MB.",
+                            )
+                        out_fh.write(data)
+                    else:
+                        raise AppError(
+                            status_code=400,
+                            code="missing_upload_part",
+                            message=f"Missing upload part {idx}. Please retry uploading that part.",
+                        )
+
+            stored_ref = self.save_file_from_path("recordings", final_filename, assembled_path, content_type=content_type)
+            self.delete_prefix(f"upload_parts/{session_id}")
+            return stored_ref, total_bytes
+        finally:
+            assembled_path.unlink(missing_ok=True)
 
     def _upload_to_stratus(self, key: str, content: bytes) -> bool:
         """Upload byte buffer to Zoho Catalyst Stratus REST endpoint."""
@@ -423,3 +682,49 @@ class StorageService:
 
 
 storage_service = StorageService()
+
+
+async def stream_upload_to_tempfile(
+    upload_file,
+    *,
+    max_bytes: int,
+    chunk_bytes: int = 1024 * 1024,
+    magic_validator: Optional[Callable[[bytes], None]] = None,
+    suffix: str = ".bin",
+) -> Tuple[Path, int]:
+    """Stream an UploadFile in fixed chunks to a temp file, validating size and magic bytes mid-stream.
+
+    Guarantees temp file deletion if empty, oversized, invalid magic bytes, or client aborts.
+    """
+    from fastapi import HTTPException
+
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix="pluto_up_", suffix=suffix)
+    os.close(tmp_fd)
+    temp_path = Path(tmp_name)
+    total_bytes = 0
+    first_chunk_checked = False
+
+    try:
+        with open(temp_path, "wb") as out_fh:
+            while True:
+                chunk = await upload_file.read(chunk_bytes)
+                if not chunk:
+                    break
+                if not first_chunk_checked:
+                    if magic_validator is not None:
+                        magic_validator(chunk[:64])
+                    first_chunk_checked = True
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File exceeds maximum permitted size of {max_bytes // (1024 * 1024)} MB.",
+                    )
+                out_fh.write(chunk)
+
+        if total_bytes == 0:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        return temp_path, total_bytes
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise

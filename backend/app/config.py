@@ -78,6 +78,15 @@ class Settings(BaseSettings):
     REDIS_URL: str = ""
     RETENTION_DAYS: int = 30
 
+    # Upload Caps, Streaming & Retention (P2 — measured from real recordings: ~10.8-11.5 MB/min standard; 1.2 Mbps cap => ~95 MB/10 min)
+    MAX_VIDEO_UPLOAD_BYTES: int = 200 * 1024 * 1024       # 200 MB hard cap
+    MAX_RESUME_UPLOAD_BYTES: int = 10 * 1024 * 1024       # 10 MB hard cap
+    UPLOAD_CHUNK_BYTES: int = 1024 * 1024                 # 1 MB server streaming chunk
+    CHUNKED_PART_SIZE_BYTES: int = 5 * 1024 * 1024        # 5 MB client upload part size
+    MAX_UPLOAD_PARTS: int = 64                            # Up to 320 MB ceiling
+    UPLOAD_MIN_FREE_DISK_RATIO: float = 2.0               # Refuse with 503 if free disk < 2x expected size
+    RECORDING_RETENTION_DAYS: int = Field(default=30, ge=1, le=3650)
+
     # API Server Configuration
     API_HOST: str = "127.0.0.1"
     API_PORT: int = Field(default=8000, ge=1, le=65535)
@@ -106,7 +115,6 @@ class Settings(BaseSettings):
     DEMO_CANDIDATE_PASSWORD: str = ""
     # Pluggable rate limiter backend: "memory" | "redis" | "postgres"
     RATE_LIMIT_BACKEND: Literal["memory", "redis", "postgres"] = "memory"
-    REDIS_URL: str = ""
 
     # Auth, Token & Cookie Configuration
     SECRET_KEY: str = ""

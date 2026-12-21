@@ -251,10 +251,10 @@ def test_stratus_upload_and_download(tmp_path, mock_settings):
         key = storage.save_file("recordings", "sess_test_1.webm", test_content)
 
     assert key == "recordings/sess_test_1.webm"
-    # Verify local copy exists
+    mock_put.assert_called_once()
+    # D-2 fix: local temp copy MUST NOT remain on ephemeral disk after successful Stratus upload
     local_file = tmp_path / "recordings" / "sess_test_1.webm"
-    assert local_file.exists()
-    assert local_file.read_bytes() == test_content
+    assert not local_file.exists()
 
 
 def test_stratus_presigned_url_handling(mock_settings):

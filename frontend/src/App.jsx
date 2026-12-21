@@ -9,6 +9,7 @@ import {
   resolveRouteAccess,
   setAccessToken,
 } from './utils/authClient'
+import { uploadRecordingChunked } from './utils/chunkedUpload'
 import { Navbar } from './components/Navbar'
 import { BrowserSupportBanner } from './components/BrowserSupportBanner'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -438,7 +439,11 @@ function MainApp() {
     }
 
     try {
-      const recorder = new MediaRecorder(mediaStream, { mimeType })
+      const recorder = new MediaRecorder(mediaStream, {
+        mimeType,
+        videoBitsPerSecond: 1200000, // 1.2 Mbps => ~9.5 MB/min (~95 MB per 10 min)
+        audioBitsPerSecond: 64000,
+      })
       recorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) {
           recordedChunksRef.current.push(e.data)
@@ -488,26 +493,39 @@ function MainApp() {
 
     // Build WebM blob
     const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' })
-    const formData = new FormData()
-    formData.append('file', blob, `${sessionId}_interview.webm`)
 
     try {
-      setProcessingStatus({ stage: 'Uploading session video to server...', video_pct: 25, audio_pct: 25 })
-      await authFetch(`/api/interview/${sessionId}/recording`, {
-        method: 'POST',
-        body: formData,
+      setProcessingStatus({ stage: 'Uploading session video (chunked 5 MB parts)...', video_pct: 5, audio_pct: 5 })
+      await uploadRecordingChunked({
+        sessionId,
+        blob,
+        fetchFn: authFetch,
+        onProgress: ({ partIndex, totalParts, pct }) => {
+          const stagePct = Math.max(5, Math.min(35, Math.round(5 + (pct / 100) * 30)))
+          setProcessingStatus({
+            stage: `Uploading recording (${partIndex + 1}/${totalParts} parts, ${pct}%)...`,
+            video_pct: stagePct,
+            audio_pct: stagePct,
+          })
+        },
       })
 
-      // Trigger analysis pipeline
+      // Trigger analysis pipeline strictly AFTER finalize returned res.ok
       setProcessingStatus({ stage: 'Launching parallel video and audio pipelines...', video_pct: 35, audio_pct: 35 })
-      await authFetch(`/api/analysis/${sessionId}/run`, { method: 'POST' })
+      const runRes = await authFetch(`/api/analysis/${sessionId}/run`, { method: 'POST' })
+      if (!runRes.ok) {
+        throw new Error(`Failed to start analysis pipeline (HTTP ${runRes.status}).`)
+      }
 
       // Poll analysis status
       pollAnalysisStatus()
     } catch (e) {
       console.error('Recording upload error:', e)
-      setProcessingStatus({ stage: 'Analysis error occurred. Loading available report...', video_pct: 100, audio_pct: 100 })
-      loadFinalReport()
+      setProcessingStatus({
+        stage: `Upload failed: ${e?.message || 'network error'}. Please check connection and retry.`,
+        video_pct: 0,
+        audio_pct: 0,
+      })
     }
   }
 
