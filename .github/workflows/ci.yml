@@ -38,6 +38,10 @@ jobs:
         run: |
           python backend/scripts/evaluate_fixtures.py --gate-check
 
+      - name: Worker ML/Media Import Smoke Test (Amendment 6)
+        run: |
+          python -c "import av, cv2, mediapipe, sklearn, faster_whisper; print('WORKER_IMPORTS_OK')"
+
   postgres-migration-gate:
     name: Fresh PostgreSQL Alembic Migration Gate
     runs-on: ubuntu-latest

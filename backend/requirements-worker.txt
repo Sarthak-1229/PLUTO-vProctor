@@ -1,0 +1,27 @@
+# Pinned Python 3.12 ML/media dependencies for the dedicated PLUTO processing worker image.
+# Versions verified from the working project venv (2026-12-21).
+fastapi==0.162.5
+sqlalchemy==2.1.5
+alembic==1.20.1
+psycopg[binary]==3.3.8
+pydantic==2.14.1
+pydantic-settings==2.16.1
+httpx==0.28.1
+requests==2.32.3
+numpy==1.26.4
+scipy==1.17.1
+pandas==3.0.6
+scikit-learn==1.9.1
+joblib==1.6.0
+rapidfuzz==3.14.6
+av==19.0.1
+opencv-python-headless==4.11.0.86
+mediapipe==1.1.1
+faster-whisper==1.2.1
+ctranslate2==4.8.3
+reportlab==5.0.1
+pdfplumber==0.11.4
+python-docx==1.1.2
+argon2-cffi==23.1.0
+pyjwt==2.10.1
+email-validator==2.2.0
