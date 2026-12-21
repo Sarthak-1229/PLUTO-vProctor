@@ -179,6 +179,53 @@ def test_chunked_upload_finalize_and_delete_prefix_purge():
         db.close()
 
 
+def test_chunked_upload_missing_middle_part_and_duplicate_part():
+    """Verify finalize rejects missing middle part and duplicate part upload is idempotent."""
+    db = SessionLocal()
+    sid = _create_session(db)
+    try:
+        client = TestClient(app)
+        part0_a = WEBM_MAGIC + b"1" * 512
+        part0_b = WEBM_MAGIC + b"2" * 512
+        part2 = b"3" * 512
+
+        # Duplicate part 0 overwrites cleanly (idempotent retry)
+        assert client.put(
+            f"/api/interview/{sid}/recording/parts/0",
+            files={"file": ("p0a.part", part0_a, "application/octet-stream")},
+        ).status_code == 200
+        assert client.put(
+            f"/api/interview/{sid}/recording/parts/0",
+            files={"file": ("p0b.part", part0_b, "application/octet-stream")},
+        ).status_code == 200
+
+        # Skip part 1, upload part 2 -> finalize MUST reject with 400 missing_upload_part
+        assert client.put(
+            f"/api/interview/{sid}/recording/parts/2",
+            files={"file": ("p2.part", part2, "application/octet-stream")},
+        ).status_code == 200
+        bad_fin = client.post(f"/api/interview/{sid}/recording/finalize", json={"total_parts": 3})
+        assert bad_fin.status_code == 400
+        assert bad_fin.json()["error"]["code"] == "missing_upload_part"
+
+        # Upload missing middle part 1 -> finalize succeeds with overwritten part 0 bytes
+        part1 = b"M" * 256
+        assert client.put(
+            f"/api/interview/{sid}/recording/parts/1",
+            files={"file": ("p1.part", part1, "application/octet-stream")},
+        ).status_code == 200
+        good_fin = client.post(f"/api/interview/{sid}/recording/finalize", json={"total_parts": 3})
+        assert good_fin.status_code == 200, good_fin.text
+        assert good_fin.json()["size_bytes"] == len(part0_b) + len(part1) + len(part2)
+        rec_path = settings.STORAGE_DIR / "recordings" / f"{sid}_interview.webm"
+        assert rec_path.read_bytes() == part0_b + part1 + part2
+    finally:
+        client = TestClient(app)
+        client.delete(f"/api/interview/{sid}")
+        _cleanup_session(db, sid)
+        db.close()
+
+
 def test_ten_concurrent_uploads_bounded_memory_no_5xx():
     db = SessionLocal()
     sids = [_create_session(db) for _ in range(10)]
