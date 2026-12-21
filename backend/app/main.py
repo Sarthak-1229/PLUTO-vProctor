@@ -290,15 +290,26 @@ def readiness_check(request: Request):
     except Exception:
         catalyst_info = {}
 
-    return {
-        "status": "ready" if (db_ok and storage_ok) else "degraded",
+    from backend.app.services.health_telemetry import health_telemetry
+
+    llm_ready_ok = True
+    if getattr(settings, "REQUIRE_LLM_READY", False) and health_telemetry.llm_ok is False:
+        llm_ready_ok = False
+
+    is_ready = db_ok and storage_ok and llm_ready_ok
+    payload = {
+        "status": "ready" if is_ready else "degraded",
         "database": "connected" if db_ok else "unreachable",
         "storage": "available" if storage_ok else "missing",
+        "llm_ok": health_telemetry.llm_ok,
         "jobs_count": jobs_count,
         "questions_count": questions_count,
         "catalyst": catalyst_info,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+    if not llm_ready_ok:
+        return JSONResponse(status_code=503, content=payload)
+    return payload
 
 
 @app.get("/api/stratus/test-sync")

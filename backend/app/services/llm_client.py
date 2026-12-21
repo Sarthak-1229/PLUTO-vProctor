@@ -1,19 +1,25 @@
-"""Local offline LLM client via Ollama (qwen2.5:3b) with GPU concurrency locking and fallback.
+"""LLM client supporting cloud OpenAI-compatible/QuickML (semaphore + Retry-After + circuit breaker)
+and local offline Ollama (GPU lock protected) with Pydantic validation and deterministic fallbacks.
 
-Strictly adheres to GEMINI.md non-negotiable rules:
-1. Pure local offline inference via Ollama.
-2. JSON-only prompts with Pydantic validation.
-3. Timeout protection, 1 retry, and deterministic fallback.
-4. GPU lock preventing concurrent VRAM contention.
+P4 guarantees:
+- P-4: `_GPU_LOCK` / `_THREAD_GPU_LOCK` apply ONLY to local Ollama mode.
+- Cloud mode NEVER falls through to localhost Ollama on 429/5xx/timeout (goes straight to Layer 3).
+- Cloud concurrency bounded by `LLM_MAX_CONCURRENCY` semaphore.
+- Retries on 429 / 5xx / timeout with exponential backoff, jitter, and server `Retry-After`.
+- Circuit breaker opens after 5 failures within 60 s and probes half-open after cooldown.
+- Every call records telemetry (including fallback rate over the last 1 h).
 """
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import json
 import os
+import random
 import re
 import threading
-from typing import Any, Dict, Optional, Type, TypeVar
+import time
+from typing import Any, Deque, Dict, Optional, Tuple, Type, TypeVar
 import httpx
 from pydantic import BaseModel, ValidationError
 
@@ -21,13 +27,112 @@ from backend.app.config import settings
 
 T = TypeVar("T", bound=BaseModel)
 
-# Global GPU lock to prevent multiple GPU models from loading concurrently
+# Global GPU lock strictly for local 6 GB VRAM Ollama inference (NEVER held on cloud calls!)
 _GPU_LOCK = asyncio.Lock()
 _THREAD_GPU_LOCK = threading.Lock()
 
 
+class CircuitBreaker:
+    """Thread-safe sliding-window circuit breaker: closed -> open -> half_open -> closed."""
+
+    def __init__(self, *, failure_threshold: int = 5, window_seconds: int = 60, cooldown_seconds: int = 60) -> None:
+        self.failure_threshold = max(1, int(failure_threshold))
+        self.window_seconds = max(1, int(window_seconds))
+        self.cooldown_seconds = max(1, int(cooldown_seconds))
+        self._lock = threading.Lock()
+        self._failures: Deque[float] = deque()
+        self._state: str = "closed"
+        self._opened_at: float = 0.0
+        self._half_open_in_flight: bool = False
+
+    @property
+    def state(self) -> str:
+        with self._lock:
+            if self._state == "open" and (time.monotonic() - self._opened_at) >= self.cooldown_seconds:
+                return "half_open"
+            return self._state
+
+    def allow_request(self) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            if self._state == "closed":
+                return True
+            if self._state == "open":
+                if (now - self._opened_at) >= self.cooldown_seconds:
+                    self._state = "half_open"
+                    self._half_open_in_flight = True
+                    return True
+                return False
+            # half_open: allow a single probe
+            if not self._half_open_in_flight:
+                self._half_open_in_flight = True
+                return True
+            return False
+
+    def record_success(self) -> None:
+        with self._lock:
+            self._failures.clear()
+            self._state = "closed"
+            self._opened_at = 0.0
+            self._half_open_in_flight = False
+
+    def record_failure(self) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if self._state == "half_open":
+                self._state = "open"
+                self._opened_at = now
+                self._half_open_in_flight = False
+                return
+            cutoff = now - self.window_seconds
+            while self._failures and self._failures[0] < cutoff:
+                self._failures.popleft()
+            self._failures.append(now)
+            if len(self._failures) >= self.failure_threshold:
+                self._state = "open"
+                self._opened_at = now
+                self._half_open_in_flight = False
+
+    def reset(self) -> None:
+        with self._lock:
+            self._failures.clear()
+            self._state = "closed"
+            self._opened_at = 0.0
+            self._half_open_in_flight = False
+
+
+def _parse_retry_after_seconds(headers: Any, default_delay: float) -> float:
+    if not headers:
+        return default_delay
+    raw = headers.get("retry-after") or headers.get("Retry-After")
+    if not raw:
+        return default_delay
+    try:
+        return max(0.05, min(10.0, float(str(raw).strip())))
+    except ValueError:
+        return default_delay
+
+
+def _extract_cloud_text(data: Any, response_model: Optional[Type[T]], parser) -> Optional[Any]:
+    raw_text = ""
+    if isinstance(data, dict):
+        if "choices" in data and data["choices"]:
+            raw_text = data["choices"][0].get("message", {}).get("content", "")
+        elif "message" in data:
+            raw_text = data["message"].get("content", "")
+        elif "output" in data:
+            raw_text = str(data["output"])
+        else:
+            if response_model is not None:
+                return response_model.model_validate(data)
+            return data
+    if raw_text:
+        return parser(raw_text, response_model)
+    return None
+
+
 class LLMClient:
-    """Client for local Ollama qwen2.5:3b with Zoho QuickML support, JSON formatting, and fallbacks."""
+    """Client for cloud OpenAI-compatible/QuickML and local Ollama with validation and fallbacks."""
 
     def __init__(self):
         self.base_url = settings.OLLAMA_BASE_URL.rstrip("/")
@@ -35,10 +140,34 @@ class LLMClient:
         self.timeout = settings.LLM_TIMEOUT_SECONDS
         self.temperature = settings.LLM_TEMPERATURE
         self.num_ctx = settings.LLM_NUM_CTX
+        self.circuit_breaker = CircuitBreaker(
+            failure_threshold=int(getattr(settings, "LLM_CB_FAILURE_THRESHOLD", 5)),
+            window_seconds=int(getattr(settings, "LLM_CB_WINDOW_SECONDS", 60)),
+            cooldown_seconds=int(getattr(settings, "LLM_CB_COOLDOWN_SECONDS", 60)),
+        )
+        self._sync_sem_limit = 0
+        self._sync_sem: Optional[threading.BoundedSemaphore] = None
+        self._async_sems: Dict[int, Tuple[int, asyncio.Semaphore]] = {}
+
+    def _get_sync_semaphore(self) -> threading.BoundedSemaphore:
+        limit = max(1, int(getattr(settings, "LLM_MAX_CONCURRENCY", 8)))
+        if self._sync_sem is None or self._sync_sem_limit != limit:
+            self._sync_sem_limit = limit
+            self._sync_sem = threading.BoundedSemaphore(limit)
+        return self._sync_sem
+
+    def _get_async_semaphore(self) -> asyncio.Semaphore:
+        limit = max(1, int(getattr(settings, "LLM_MAX_CONCURRENCY", 8)))
+        loop_id = id(asyncio.get_running_loop())
+        cached = self._async_sems.get(loop_id)
+        if cached is None or cached[0] != limit:
+            sem = asyncio.Semaphore(limit)
+            self._async_sems[loop_id] = (limit, sem)
+            return sem
+        return cached[1]
 
     def _extract_content_json(self, raw_content: str, response_model: Optional[Type[T]]) -> Any:
         content = raw_content.strip()
-        # Strip <think>...</think> chain-of-thought blocks emitted by Qwen3/reasoning mini models
         content = re.sub(r"<think>[\s\S]*?</think>", "", content, flags=re.IGNORECASE).strip()
         if content.startswith("```json"):
             content = content[7:]
@@ -68,17 +197,13 @@ class LLMClient:
             ],
             "format": "json",
             "stream": False,
-            "options": {
-                "temperature": temperature,
-                "num_ctx": num_ctx,
-            },
+            "options": {"temperature": temperature, "num_ctx": num_ctx},
         }
         if "qwen3" in model_name.lower():
             payload["think"] = False
         return payload
 
     def _discover_local_ollama_model(self) -> Optional[str]:
-        """Return configured Ollama model if available, or fall back to an installed local mini model."""
         cached = getattr(self, "_resolved_ollama_model", None)
         if cached:
             return cached
@@ -112,7 +237,6 @@ class LLMClient:
         user_prompt: str,
         response_model: Optional[Type[T]] = None,
     ) -> Optional[Any]:
-        """Attempt completion via native zcatalyst_sdk QuickML predict() when QUICKML_ENDPOINT_KEY is set."""
         endpoint_key = (getattr(settings, "QUICKML_ENDPOINT_KEY", "") or "").strip()
         if not endpoint_key:
             return None
@@ -126,20 +250,9 @@ class LLMClient:
             prompt = f"{system_prompt}\nOUTPUT ONLY VALID RAW JSON. NO MARKDOWN.\n\n{user_prompt}"
             data = catalyst_app.quick_ml().predict(endpoint_key, {"prompt": prompt})
             if isinstance(data, dict):
-                raw_text = ""
-                if "output" in data:
-                    raw_text = str(data["output"])
-                elif "data" in data and isinstance(data["data"], str):
-                    raw_text = data["data"]
-                elif "choices" in data and data["choices"]:
-                    raw_text = data["choices"][0].get("message", {}).get("content", "")
-                if raw_text:
-                    return self._extract_content_json(raw_text, response_model)
-                if response_model is not None:
-                    return response_model.model_validate(data)
-                return data
+                return _extract_cloud_text(data, response_model, self._extract_content_json)
         except Exception as exc:
-            print(f"QuickML SDK invocation skipped/error (falling back): {exc}")
+            print(f"QuickML SDK invocation skipped/error: {exc}")
         return None
 
     @classmethod
@@ -151,19 +264,32 @@ class LLMClient:
             endpoint = endpoint.rstrip("/") + "/chat/completions"
         return endpoint, api_key, model
 
+    def _is_cloud_configured(self) -> bool:
+        endpoint, api_key, _model = self._resolve_cloud_llm_config()
+        sdk_key = (getattr(settings, "QUICKML_ENDPOINT_KEY", "") or "").strip()
+        return bool(sdk_key or (endpoint and api_key))
+
     async def _try_quickml_async(
         self,
         system_prompt: str,
         user_prompt: str,
         response_model: Optional[Type[T]] = None,
     ) -> Optional[Any]:
-        """Attempt completion using Zoho Catalyst QuickML (SDK or REST) or OpenAI-compatible cloud LLM."""
+        """Async cloud LLM call with semaphore, circuit breaker, Retry-After & jitter backoff."""
+        from backend.app.services.health_telemetry import health_telemetry
+
         sdk_res = self._try_quickml_sdk(system_prompt, user_prompt, response_model)
         if sdk_res is not None:
+            self.circuit_breaker.record_success()
+            health_telemetry.set_circuit_breaker_state(self.circuit_breaker.state)
             return sdk_res
 
         endpoint, api_key, model_name = self._resolve_cloud_llm_config()
         if not endpoint or not api_key:
+            return None
+
+        if not self.circuit_breaker.allow_request():
+            health_telemetry.set_circuit_breaker_state(self.circuit_breaker.state)
             return None
 
         headers = {
@@ -180,28 +306,37 @@ class LLMClient:
             "response_format": {"type": "json_object"},
             "temperature": self.temperature,
         }
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                resp = await client.post(endpoint, json=payload, headers=headers)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    # Support OpenAI-compatible, Catalyst QuickML, or direct payload formats
-                    raw_text = ""
-                    if "choices" in data and data["choices"]:
-                        raw_text = data["choices"][0].get("message", {}).get("content", "")
-                    elif "message" in data:
-                        raw_text = data["message"].get("content", "")
-                    elif "output" in data:
-                        raw_text = str(data["output"])
-                    elif isinstance(data, dict):
-                        if response_model is not None:
-                            return response_model.model_validate(data)
-                        return data
+        max_attempts = max(1, int(getattr(settings, "LLM_CLOUD_MAX_ATTEMPTS", 3)))
+        sem = self._get_async_semaphore()
 
-                    if raw_text:
-                        return self._extract_content_json(raw_text, response_model)
-        except Exception as e:
-            print(f"QuickML async invocation error (falling back to Ollama): {e}")
+        async with sem:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                for attempt in range(max_attempts):
+                    try:
+                        resp = await client.post(endpoint, json=payload, headers=headers)
+                        if resp.status_code == 200:
+                            parsed = _extract_cloud_text(resp.json(), response_model, self._extract_content_json)
+                            if parsed is not None:
+                                self.circuit_breaker.record_success()
+                                health_telemetry.set_circuit_breaker_state(self.circuit_breaker.state)
+                                return parsed
+                            break
+                        if resp.status_code in (429, 500, 502, 503, 504) and attempt + 1 < max_attempts:
+                            base = 0.5 * (2 ** attempt) + random.uniform(0.0, 0.25)
+                            delay = _parse_retry_after_seconds(resp.headers, base)
+                            await asyncio.sleep(delay)
+                            continue
+                        break
+                    except (httpx.RequestError, json.JSONDecodeError, ValidationError) as exc:
+                        if attempt + 1 < max_attempts:
+                            delay = 0.5 * (2 ** attempt) + random.uniform(0.0, 0.25)
+                            await asyncio.sleep(delay)
+                            continue
+                        print(f"Cloud LLM async error after {attempt + 1} attempt(s): {exc}")
+                        break
+
+        self.circuit_breaker.record_failure()
+        health_telemetry.set_circuit_breaker_state(self.circuit_breaker.state)
         return None
 
     def _try_quickml_sync(
@@ -210,13 +345,21 @@ class LLMClient:
         user_prompt: str,
         response_model: Optional[Type[T]] = None,
     ) -> Optional[Any]:
-        """Synchronous QuickML invocation (SDK or REST) with fallback."""
+        """Sync cloud LLM call with semaphore, circuit breaker, Retry-After & jitter backoff."""
+        from backend.app.services.health_telemetry import health_telemetry
+
         sdk_res = self._try_quickml_sdk(system_prompt, user_prompt, response_model)
         if sdk_res is not None:
+            self.circuit_breaker.record_success()
+            health_telemetry.set_circuit_breaker_state(self.circuit_breaker.state)
             return sdk_res
 
         endpoint, api_key, model_name = self._resolve_cloud_llm_config()
         if not endpoint or not api_key:
+            return None
+
+        if not self.circuit_breaker.allow_request():
+            health_telemetry.set_circuit_breaker_state(self.circuit_breaker.state)
             return None
 
         headers = {
@@ -233,27 +376,36 @@ class LLMClient:
             "response_format": {"type": "json_object"},
             "temperature": self.temperature,
         }
-        try:
-            with httpx.Client(timeout=self.timeout) as client:
-                resp = client.post(endpoint, json=payload, headers=headers)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    raw_text = ""
-                    if "choices" in data and data["choices"]:
-                        raw_text = data["choices"][0].get("message", {}).get("content", "")
-                    elif "message" in data:
-                        raw_text = data["message"].get("content", "")
-                    elif "output" in data:
-                        raw_text = str(data["output"])
-                    elif isinstance(data, dict):
-                        if response_model is not None:
-                            return response_model.model_validate(data)
-                        return data
+        max_attempts = max(1, int(getattr(settings, "LLM_CLOUD_MAX_ATTEMPTS", 3)))
+        sem = self._get_sync_semaphore()
 
-                    if raw_text:
-                        return self._extract_content_json(raw_text, response_model)
-        except Exception as e:
-            print(f"QuickML sync invocation error (falling back to Ollama): {e}")
+        with sem:
+            with httpx.Client(timeout=self.timeout) as client:
+                for attempt in range(max_attempts):
+                    try:
+                        resp = client.post(endpoint, json=payload, headers=headers)
+                        if resp.status_code == 200:
+                            parsed = _extract_cloud_text(resp.json(), response_model, self._extract_content_json)
+                            if parsed is not None:
+                                self.circuit_breaker.record_success()
+                                health_telemetry.set_circuit_breaker_state(self.circuit_breaker.state)
+                                return parsed
+                            break
+                        if resp.status_code in (429, 500, 502, 503, 504) and attempt + 1 < max_attempts:
+                            base = 0.5 * (2 ** attempt) + random.uniform(0.0, 0.25)
+                            delay = _parse_retry_after_seconds(resp.headers, base)
+                            time.sleep(delay)
+                            continue
+                        break
+                    except Exception as exc:
+                        if attempt + 1 < max_attempts:
+                            time.sleep(0.5 * (2 ** attempt) + random.uniform(0.0, 0.25))
+                            continue
+                        print(f"Cloud LLM sync error after {attempt + 1} attempt(s): {exc}")
+                        break
+
+        self.circuit_breaker.record_failure()
+        health_telemetry.set_circuit_breaker_state(self.circuit_breaker.state)
         return None
 
     async def generate_json(
@@ -263,16 +415,20 @@ class LLMClient:
         response_model: Optional[Type[T]] = None,
         fallback_factory: Optional[callable] = None,
     ) -> Optional[Any]:
-        """Generate structured JSON using Zoho QuickML or local Ollama with validation and retry."""
+        """Generate structured JSON (cloud bypasses Ollama on failure; local uses _GPU_LOCK)."""
         from backend.app.services.health_telemetry import health_telemetry
 
-        # Layer 1: Zoho Catalyst QuickML (Cloud Staging)
-        quickml_result = await self._try_quickml_async(system_prompt, user_prompt, response_model)
-        if quickml_result is not None:
-            health_telemetry.record_llm_call(used_fallback=False)
-            return quickml_result
+        cloud_mode = self._is_cloud_configured()
+        if cloud_mode:
+            quickml_result = await self._try_quickml_async(system_prompt, user_prompt, response_model)
+            if quickml_result is not None:
+                health_telemetry.record_llm_call(used_fallback=False)
+                return quickml_result
+            # Never fall through to localhost Ollama under _GPU_LOCK when cloud mode is configured!
+            health_telemetry.record_llm_call(used_fallback=True)
+            return fallback_factory() if fallback_factory is not None else None
 
-        # Layer 2: Local Ollama (Local Workstation)
+        # Layer 2: Local Ollama (local workstation only, protected by _GPU_LOCK)
         target_model = self._resolved_ollama_model if getattr(self, "_resolved_ollama_model", None) else self.model
         async with _GPU_LOCK:
             for attempt in range(settings.LLM_MAX_RETRIES + 1):
@@ -305,9 +461,7 @@ class LLMClient:
 
         # Layer 3: Deterministic algorithmic fallback
         health_telemetry.record_llm_call(used_fallback=True)
-        if fallback_factory is not None:
-            return fallback_factory()
-        return None
+        return fallback_factory() if fallback_factory is not None else None
 
     def generate_json_sync(
         self,
@@ -316,16 +470,19 @@ class LLMClient:
         response_model: Optional[Type[T]] = None,
         fallback_factory: Optional[callable] = None,
     ) -> Optional[Any]:
-        """Synchronous wrapper supporting QuickML, local Ollama, and deterministic fallbacks."""
+        """Synchronous wrapper (cloud bypasses Ollama on failure; local uses _THREAD_GPU_LOCK)."""
         from backend.app.services.health_telemetry import health_telemetry
 
-        # Layer 1: Zoho Catalyst QuickML
-        quickml_result = self._try_quickml_sync(system_prompt, user_prompt, response_model)
-        if quickml_result is not None:
-            health_telemetry.record_llm_call(used_fallback=False)
-            return quickml_result
+        cloud_mode = self._is_cloud_configured()
+        if cloud_mode:
+            quickml_result = self._try_quickml_sync(system_prompt, user_prompt, response_model)
+            if quickml_result is not None:
+                health_telemetry.record_llm_call(used_fallback=False)
+                return quickml_result
+            health_telemetry.record_llm_call(used_fallback=True)
+            return fallback_factory() if fallback_factory is not None else None
 
-        # Layer 2: Local Ollama
+        # Layer 2: Local Ollama (protected by _THREAD_GPU_LOCK)
         target_model = self._resolved_ollama_model if getattr(self, "_resolved_ollama_model", None) else self.model
         with _THREAD_GPU_LOCK:
             for attempt in range(settings.LLM_MAX_RETRIES + 1):
@@ -357,9 +514,7 @@ class LLMClient:
 
         # Layer 3: Deterministic fallback
         health_telemetry.record_llm_call(used_fallback=True)
-        if fallback_factory is not None:
-            return fallback_factory()
-        return None
+        return fallback_factory() if fallback_factory is not None else None
 
 
 llm_client = LLMClient()

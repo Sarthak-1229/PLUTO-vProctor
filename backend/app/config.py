@@ -183,6 +183,15 @@ class Settings(BaseSettings):
     LLM_TEMPERATURE: float = 0.2
     LLM_TIMEOUT_SECONDS: float = Field(default=45.0, gt=0.0, le=600.0)
     LLM_MAX_RETRIES: int = 1
+    # Cloud LLM resilience, circuit breaker, and daily caps (P4)
+    LLM_MAX_CONCURRENCY: int = Field(default=8, ge=1, le=64)
+    LLM_CLOUD_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=6)
+    LLM_CB_FAILURE_THRESHOLD: int = Field(default=5, ge=1, le=50)
+    LLM_CB_WINDOW_SECONDS: int = Field(default=60, ge=10, le=600)
+    LLM_CB_COOLDOWN_SECONDS: int = Field(default=60, ge=5, le=600)
+    REQUIRE_LLM_READY: bool = False
+    EMBEDDING_BACKEND: Literal["auto", "torch", "onnx", "tfidf"] = "auto"
+    MAX_INTERVIEWS_PER_USER_PER_DAY: int = Field(default=10, ge=0, le=500)
 
     # Cloud LLM Adapters (Zoho QuickML SDK/REST, or OpenAI-compatible Groq/Together/OpenAI)
     QUICKML_ENDPOINT: str = ""
