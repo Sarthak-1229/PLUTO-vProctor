@@ -143,6 +143,22 @@ async def upload_or_screen_resume(
     }
     screening = resume_service.calculate_fit(parsed, job_dict)
 
+    # Enforce daily per-user interview cap (P4 abuse protection; 0 = unlimited)
+    if current_user is not None and int(getattr(settings, "MAX_INTERVIEWS_PER_USER_PER_DAY", 0)) > 0:
+        import datetime
+        cutoff = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(hours=24)
+        daily_cnt = (
+            db.query(InterviewSession)
+            .filter(InterviewSession.candidate_user_id == current_user.id, InterviewSession.created_at >= cutoff)
+            .count()
+        )
+        if daily_cnt >= int(settings.MAX_INTERVIEWS_PER_USER_PER_DAY):
+            raise AppError(
+                status_code=429,
+                code="daily_interview_limit_reached",
+                message=f"Daily interview limit reached ({settings.MAX_INTERVIEWS_PER_USER_PER_DAY} per 24 hours). Please try again tomorrow.",
+            )
+
     # Create session record in database
     session_obj = InterviewSession(
         id=session_id,

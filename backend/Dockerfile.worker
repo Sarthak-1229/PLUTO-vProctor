@@ -25,6 +25,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
 # Copy application source + datasets (worker never serves frontend SPA)
 COPY backend/ ./backend/
 COPY datasets/ ./datasets/
+COPY scripts/export_minilm_onnx.py ./scripts/export_minilm_onnx.py
 COPY alembic.ini ./alembic.ini
 
 # Bake MediaPipe face_landmarker.task into image (no runtime download)
@@ -42,10 +43,11 @@ ENV PYTHONUNBUFFERED=1 \
 
 USER pluto
 
-# Bake faster-whisper model weights into image cache as non-root user
-RUN python -c "from faster_whisper import WhisperModel; WhisperModel('${WHISPER_MODEL_SIZE}', device='cpu', compute_type='int8')"
+# Bake faster-whisper model weights + official ONNX MiniLM into image cache as non-root user
+RUN python -c "from faster_whisper import WhisperModel; WhisperModel('${WHISPER_MODEL_SIZE}', device='cpu', compute_type='int8')" && \
+    python /app/scripts/export_minilm_onnx.py
 
 # Build-time smoke check: guarantees all heavy ML/media libraries import cleanly
-RUN python -c "import av, cv2, mediapipe, sklearn, faster_whisper; print('WORKER_IMPORTS_OK')"
+RUN python -c "import av, cv2, mediapipe, sklearn, faster_whisper, onnxruntime, tokenizers; print('WORKER_IMPORTS_OK')"
 
 CMD ["python", "-m", "backend.worker"]

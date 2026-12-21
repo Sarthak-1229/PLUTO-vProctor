@@ -562,6 +562,21 @@ def create_interview_session_from_saved_resume(
     raw_fit = screening.get("fit_score", 0.0)
     fit_score_val = round(raw_fit * 100, 1) if raw_fit <= 1.0 else round(raw_fit, 1)
 
+    # Enforce daily per-user interview cap (P4 abuse protection; 0 = unlimited)
+    if int(getattr(settings, "MAX_INTERVIEWS_PER_USER_PER_DAY", 0)) > 0:
+        cutoff = utcnow_naive() - datetime.timedelta(hours=24)
+        daily_cnt = (
+            db.query(InterviewSession)
+            .filter(InterviewSession.candidate_user_id == user.id, InterviewSession.created_at >= cutoff)
+            .count()
+        )
+        if daily_cnt >= int(settings.MAX_INTERVIEWS_PER_USER_PER_DAY):
+            raise AppError(
+                status_code=429,
+                code="daily_interview_limit_reached",
+                message=f"Daily interview limit reached ({settings.MAX_INTERVIEWS_PER_USER_PER_DAY} per 24 hours). Please try again tomorrow.",
+            )
+
     session_id = f"sess_{uuid.uuid4().hex[:12]}"
     session_obj = InterviewSession(
         id=session_id,

@@ -41,6 +41,8 @@ deploy/packages/*.zip
 *.npy
 *.pt
 *.pth
+*.onnx
+backend/app/data/processed/minilm_onnx/
 # MediaPipe task files are large; exclude unless explicitly tracked
 backend/app/data/*.task
 

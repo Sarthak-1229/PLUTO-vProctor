@@ -290,11 +290,14 @@ class AnswerEvaluationService:
         len_ratio = min(q_len, c_len) / float(max(q_len, c_len))
 
         # BM25 score against THIS question's actual reference answer (BE-4 fixed)
-        bm25_val = self._score_bm25_against_reference(candidate_transcript, reference_answer)
+        bm25_ref_score = self._score_bm25_against_reference(candidate_transcript, reference_answer)
 
-        # Predict probability from trained model or robust formula
+        # Predict probability from trained model or robust formula.
+        # Note: legacy answer_relevance_model.joblib was fit while bm25(question, 0) was ~0.0 and learned
+        # a spurious negative weight (coef[4] = -0.138). Feed 0.0 to the legacy model until retrained offline
+        # on true reference BM25 scores, while exposing bm25_reference_score cleanly in the result dict.
         if self.model:
-            feats = [[emb_sim, tfidf_sim, kw_recall, len_ratio, bm25_val]]
+            feats = [[emb_sim, tfidf_sim, kw_recall, len_ratio, 0.0]]
             prob = self.model.predict_proba(feats)[0][1]
             raw_score = prob * 100.0
         else:
@@ -312,6 +315,7 @@ class AnswerEvaluationService:
             "matched_keywords": matched_kw,
             "missed_keywords": missed_kw,
             "embedding_similarity": round(emb_sim, 3),
+            "bm25_reference_score": round(bm25_ref_score, 3),
         }
 
     async def evaluate_answer(

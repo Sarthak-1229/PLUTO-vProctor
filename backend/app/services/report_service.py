@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from backend.app.config import settings
 from backend.app.db.models import InterviewReport, InterviewSession, ProctoringEvent, SessionQuestion
 from backend.app.services.llm_client import llm_client
 from backend.app.services.scoring_engine import scoring_engine
