@@ -41,6 +41,9 @@ class AnswerEvaluationService:
         self._bm25 = None
         self.st_model = None
         self._st_model_unavailable = False
+        self._onnx_session = None
+        self._onnx_tokenizer = None
+        self._onnx_unavailable = False
 
     def _ensure_components_loaded(self):
         """Thread-safe lazy initialization of retrieval and classification baselines."""
@@ -100,19 +103,81 @@ class AnswerEvaluationService:
             except Exception as e:
                 print(f"Warning: Could not fit answer retrieval baselines: {e}")
 
+    def _get_onnx_encoder(self):
+        """Lightweight ONNX Runtime MiniLM encoder (no PyTorch required in worker image)."""
+        if self._onnx_session is not None and self._onnx_tokenizer is not None:
+            return self._onnx_session, self._onnx_tokenizer
+        if self._onnx_unavailable:
+            return None, None
+        onnx_dir = settings.PROCESSED_DATA_DIR / "minilm_onnx"
+        model_file = onnx_dir / "model.onnx"
+        tok_file = onnx_dir / "tokenizer.json"
+        if not (model_file.exists() and tok_file.exists()):
+            self._onnx_unavailable = True
+            return None, None
+        try:
+            import onnxruntime as ort
+            from tokenizers import Tokenizer
+
+            self._onnx_tokenizer = Tokenizer.from_file(str(tok_file))
+            self._onnx_tokenizer.enable_truncation(max_length=256)
+            self._onnx_tokenizer.enable_padding(pad_id=0, pad_token="[PAD]")
+            self._onnx_session = ort.InferenceSession(str(model_file), providers=["CPUExecutionProvider"])
+            return self._onnx_session, self._onnx_tokenizer
+        except Exception as exc:
+            self._onnx_unavailable = True
+            print(f"Notice: ONNX MiniLM unavailable ({exc}).")
+            return None, None
+
+    def _encode_onnx(self, text: str) -> Optional[np.ndarray]:
+        sess, tok = self._get_onnx_encoder()
+        if sess is None or tok is None:
+            return None
+        enc = tok.encode(text)
+        input_ids = np.array([enc.ids], dtype=np.int64)
+        attn = np.array([enc.attention_mask], dtype=np.int64)
+        type_ids = np.zeros_like(input_ids, dtype=np.int64)
+        feed = {"input_ids": input_ids, "attention_mask": attn}
+        input_names = {i.name for i in sess.get_inputs()}
+        if "token_type_ids" in input_names:
+            feed["token_type_ids"] = type_ids
+        token_embs = sess.run(None, feed)[0]  # (1, seq, dim)
+        mask = attn[..., None].astype(np.float32)
+        pooled = (token_embs * mask).sum(axis=1) / np.clip(mask.sum(axis=1), a_min=1e-9, a_max=None)
+        norm = np.linalg.norm(pooled, axis=1, keepdims=True)
+        vec = (pooled / np.clip(norm, a_min=1e-9, a_max=None))[0]
+        return vec
+
+    def _score_bm25_against_reference(self, candidate_transcript: str, reference_answer: str) -> float:
+        """BE-4 fix: score candidate transcript against THIS question's actual reference answer (never doc index 0)."""
+        if not reference_answer or not candidate_transcript:
+            return 0.0
+        try:
+            ref_bm25 = BM25().fit([reference_answer])
+            return float(ref_bm25.score(candidate_transcript, 0))
+        except Exception:
+            return 0.0
+
     def _get_st_model(self):
+        mode = (getattr(settings, "EMBEDDING_BACKEND", "auto") or "auto").strip().lower()
+        from backend.app.services.health_telemetry import health_telemetry
+
+        if mode == "tfidf":
+            health_telemetry.set_embedding_backend("tfidf_fallback")
+            return None
+        if mode == "onnx":
+            return None
         if self.st_model is None and not self._st_model_unavailable:
             try:
                 from sentence_transformers import SentenceTransformer
                 self.st_model = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
-                from backend.app.services.health_telemetry import health_telemetry
-                health_telemetry.set_embedding_backend("minilm")
+                health_telemetry.set_embedding_backend("torch_minilm")
             except Exception as exc:
                 self._st_model_unavailable = True
-                from backend.app.services.health_telemetry import health_telemetry
-                health_telemetry.set_embedding_backend("tfidf_fallback")
-                print(f"Notice: SentenceTransformer unavailable ({exc}); using TF-IDF + lexical similarity fallback.")
+                print(f"Notice: SentenceTransformer unavailable ({exc}); checking ONNX / TF-IDF fallback.")
                 return None
+        if self.st_model is not None:
+            health_telemetry.set_embedding_backend("torch_minilm")
         return self.st_model
 
     def evaluate_answer_algorithmic(
@@ -132,37 +197,51 @@ class AnswerEvaluationService:
                 "embedding_similarity": 0.0,
             }
 
-        st = self._get_st_model()
-        if st is not None:
-            q_emb = st.encode(question, normalize_embeddings=True)
-            cand_emb = st.encode(candidate_transcript, normalize_embeddings=True)
-            ref_emb = st.encode(reference_answer, normalize_embeddings=True)
-            emb_sim = float(np.dot(cand_emb, ref_emb))
-        else:
-            # Lightweight cloud fallback: TF-IDF cosine + stemmed/fuzzy lexical containment against reference answer
-            tfidf_ref_sim = 0.0
-            if self.tfidf and reference_answer:
-                rv = self.tfidf.transform(reference_answer)
-                cv = self.tfidf.transform(candidate_transcript)
-                tfidf_ref_sim = float(cosine_similarity(rv, cv))
-            cand_toks = set(tokenize(candidate_transcript))
-            ref_toks = set(tokenize(reference_answer or question))
-            matched_ref = sum(
-                1
-                for r in ref_toks
-                if r in cand_toks
-                or any(
-                    (min(len(c), len(r)) >= 5 and (c[:5] == r[:5] or levenshtein(c, r) <= 2))
-                    for c in cand_toks
-                )
-            )
-            overlap = matched_ref / float(max(1, min(len(cand_toks), len(ref_toks))))
-            dice = (2.0 * matched_ref) / float(max(1, len(cand_toks) + len(ref_toks)))
-            lexical_blend = 0.65 * overlap + 0.35 * dice
-            if matched_ref >= 2 and lexical_blend >= 0.22:
-                emb_sim = min(1.0, max(tfidf_ref_sim, 0.25 * tfidf_ref_sim + 0.75 * (lexical_blend ** 0.50)))
+        from backend.app.services.health_telemetry import health_telemetry
+
+        mode = (getattr(settings, "EMBEDDING_BACKEND", "auto") or "auto").strip().lower()
+        emb_sim: Optional[float] = None
+
+        if mode in ("auto", "onnx"):
+            if mode == "onnx" or self._get_st_model() is None:
+                c_vec = self._encode_onnx(candidate_transcript)
+                r_vec = self._encode_onnx(reference_answer)
+                if c_vec is not None and r_vec is not None:
+                    emb_sim = float(np.dot(c_vec, r_vec))
+                    health_telemetry.set_embedding_backend("onnx_minilm")
+
+        if emb_sim is None:
+            st = self._get_st_model()
+            if st is not None:
+                cand_emb = st.encode(candidate_transcript, normalize_embeddings=True)
+                ref_emb = st.encode(reference_answer, normalize_embeddings=True)
+                emb_sim = float(np.dot(cand_emb, ref_emb))
             else:
-                emb_sim = min(1.0, max(tfidf_ref_sim, 0.55 * tfidf_ref_sim + 0.45 * overlap))
+                health_telemetry.set_embedding_backend("tfidf_fallback")
+                # Lightweight cloud fallback: TF-IDF cosine + stemmed/fuzzy lexical containment against reference answer
+                tfidf_ref_sim = 0.0
+                if self.tfidf and reference_answer:
+                    rv = self.tfidf.transform(reference_answer)
+                    cv = self.tfidf.transform(candidate_transcript)
+                    tfidf_ref_sim = float(cosine_similarity(rv, cv))
+                cand_toks = set(tokenize(candidate_transcript))
+                ref_toks = set(tokenize(reference_answer or question))
+                matched_ref = sum(
+                    1
+                    for r in ref_toks
+                    if r in cand_toks
+                    or any(
+                        (min(len(c), len(r)) >= 5 and (c[:5] == r[:5] or levenshtein(c, r) <= 2))
+                        for c in cand_toks
+                    )
+                )
+                overlap = matched_ref / float(max(1, min(len(cand_toks), len(ref_toks))))
+                dice = (2.0 * matched_ref) / float(max(1, len(cand_toks) + len(ref_toks)))
+                lexical_blend = 0.65 * overlap + 0.35 * dice
+                if matched_ref >= 2 and lexical_blend >= 0.22:
+                    emb_sim = min(1.0, max(tfidf_ref_sim, 0.25 * tfidf_ref_sim + 0.75 * (lexical_blend ** 0.50)))
+                else:
+                    emb_sim = min(1.0, max(tfidf_ref_sim, 0.55 * tfidf_ref_sim + 0.45 * overlap))
 
         # Off-topic gate: if semantic similarity to reference is very low (< 0.25), score near zero
         if emb_sim < 0.25:
@@ -210,8 +289,8 @@ class AnswerEvaluationService:
         c_len = max(1, len(candidate_transcript.split()))
         len_ratio = min(q_len, c_len) / float(max(q_len, c_len))
 
-        # BM25 score
-        bm25_val = float(self.bm25.score(question, 0)) if self.bm25 else 0.5
+        # BM25 score against THIS question's actual reference answer (BE-4 fixed)
+        bm25_val = self._score_bm25_against_reference(candidate_transcript, reference_answer)
 
         # Predict probability from trained model or robust formula
         if self.model:
@@ -289,6 +368,7 @@ class AnswerEvaluationService:
         )
 
         if llm_rubric:
+            scoring_mode = "llm"
             tech_accuracy = round(0.6 * algo_res["algorithmic_score"] + 0.4 * (llm_rubric.relevance * 10.0), 1)
             tech_depth = round(0.5 * (algo_res["keyword_recall"] * 100.0) + 0.5 * (llm_rubric.depth * 10.0), 1)
             clarity = round(llm_rubric.clarity * 10.0, 1)
@@ -299,6 +379,7 @@ class AnswerEvaluationService:
             feedback = llm_rubric.one_line_feedback
         else:
             # Fallback: 100% algorithmic
+            scoring_mode = "fallback"
             tech_accuracy = algo_res["algorithmic_score"]
             tech_depth = round(algo_res["keyword_recall"] * 100.0, 1)
             clarity = round(min(100.0, max(20.0, algo_res["embedding_similarity"] * 100.0)), 1)
@@ -328,6 +409,7 @@ class AnswerEvaluationService:
             "matched_keywords": algo_res["matched_keywords"],
             "missed_keywords": algo_res["missed_keywords"],
             "embedding_similarity": algo_res["embedding_similarity"],
+            "scoring_mode": scoring_mode,
             "zia_insights": zia_insights,
         }
 

@@ -307,6 +307,11 @@ class AnalysisService:
                             candidate_transcript=sq.transcript or "",
                         )
 
+            # Persist actual ASR provider on session metadata so reports & PDFs display it transparently (FE-7)
+            asr_provider_used = str(audio_res.get("provider_name") or settings.ASR_PROVIDER or "unknown")
+            details_copy = dict(session.screening_details) if isinstance(session.screening_details, dict) else {}
+            details_copy["asr_provider"] = asr_provider_used
+            session.screening_details = details_copy
             session.interview_status = "ANALYZED"
             db.commit()
 

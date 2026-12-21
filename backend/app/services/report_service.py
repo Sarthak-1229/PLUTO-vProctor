@@ -539,12 +539,45 @@ class ReportService:
 
         summary_dict = summary_obj.model_dump()
 
-        # Save to SQLite reports table
+        # FE-7: compute transparent scoring_mode & asr_provider across graded questions
+        modes_seen = {
+            str(sq.answer_score.get("scoring_mode"))
+            for sq in session_questions
+            if isinstance(sq.answer_score, dict) and sq.answer_score.get("scoring_mode") in ("llm", "fallback")
+        }
+        if modes_seen == {"llm"}:
+            scoring_mode = "llm"
+        elif modes_seen == {"fallback"}:
+            scoring_mode = "fallback"
+        elif modes_seen == {"llm", "fallback"}:
+            scoring_mode = "mixed"
+        else:
+            scoring_mode = "fallback"
+
+        scoring_mode_note = (
+            "Evaluated using deterministic algorithmic scoring because the LLM rubric was unavailable or skipped."
+            if scoring_mode == "fallback"
+            else (
+                "Some questions used algorithmic fallback scoring because the LLM was temporarily unavailable."
+                if scoring_mode == "mixed"
+                else None
+            )
+        )
+        asr_provider = (
+            (session.screening_details or {}).get("asr_provider")
+            if isinstance(session.screening_details, dict)
+            else None
+        ) or settings.ASR_PROVIDER or "unknown"
+
+        # Save to SQLite/PostgreSQL reports table
         existing_report = db.query(InterviewReport).filter(InterviewReport.session_id == session_id).first()
         persisted_summary = {
             **summary_dict,
             "domain_breakdown": domain_breakdown,
             "skill_breakdown": skill_breakdown,
+            "scoring_mode": scoring_mode,
+            "scoring_mode_note": scoring_mode_note,
+            "asr_provider": asr_provider,
         }
         if existing_report:
             existing_report.overall_score = score_res["overall_score"]
@@ -611,6 +644,9 @@ class ReportService:
             "domain_breakdown": domain_breakdown,
             "skill_breakdown": skill_breakdown,
             "summary": summary_dict,
+            "scoring_mode": scoring_mode,
+            "scoring_mode_note": scoring_mode_note,
+            "asr_provider": asr_provider,
             "deductions_timeline": normalized_timeline,
             "deduction_timeline": normalized_timeline,
             "total_deductions": total_pts_deducted,
@@ -694,6 +730,18 @@ class ReportService:
         story.append(header_tbl)
         story.append(Spacer(1, 6))
         story.append(Paragraph(f"<b>Readiness Status:</b> {_p(report_data.get('readiness_label', ''))}", body_style))
+        rep_sum = report_data.get("summary", {}) or {}
+        s_mode = report_data.get("scoring_mode") or rep_sum.get("scoring_mode") or "unknown"
+        a_prov = report_data.get("asr_provider") or rep_sum.get("asr_provider") or "unknown"
+        story.append(
+            Paragraph(
+                f"<b>Scoring Mode:</b> {_p(str(s_mode).upper())} &nbsp;|&nbsp; <b>ASR Provider:</b> {_p(a_prov)}",
+                small_style,
+            )
+        )
+        s_note = report_data.get("scoring_mode_note") or rep_sum.get("scoring_mode_note")
+        if s_note:
+            story.append(Paragraph(f"<i>Note: {_p(s_note)}</i>", small_style))
 
         # Category Breakdown Table
         story.append(Paragraph("Category Performance Breakdown", h2_style))
