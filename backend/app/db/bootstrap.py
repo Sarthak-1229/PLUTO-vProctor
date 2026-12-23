@@ -1,7 +1,7 @@
 """Idempotent startup database bootstrap, auto-seeding, admin provisioning, and Zoho Stratus DB sync.
 
 Guarantees that fresh Zoho Catalyst AppSail containers boot with:
-- All database tables created
+- Hosted migrations checked before seeding
 - Companies, job profiles, and the 1,799-question bank seeded automatically
 - Optional environment-driven administrator account (never hardcoded in source)
 - Automatic Zoho Catalyst Stratus SQLite snapshot restore (on cold start / first request)
@@ -575,6 +575,19 @@ def _ensure_bootstrap_admin(db) -> bool:
         return False
 
 
+def require_current_schema() -> None:
+    """Reject missing or stale hosted schemas before seeding or claiming work."""
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+    from backend.app.db.database import engine
+
+    directory = ScriptDirectory(str(settings.APP_DIR.parent / "alembic"))
+    with engine.connect() as connection:
+        current = MigrationContext.configure(connection).get_current_heads()
+    if not current or set(current) != set(directory.get_heads()):
+        raise RuntimeError("Database revision mismatch. Run alembic upgrade head before startup.")
+
+
 def ensure_database_ready() -> Dict[str, Any]:
     """Initialize storage, schema, seed data, default users, and optional bootstrap admin idempotently."""
     with _BOOTSTRAP_LOCK:
@@ -588,7 +601,10 @@ def ensure_database_ready() -> Dict[str, Any]:
         from backend.app.db.database import Base, SessionLocal, engine
         from backend.app.db import models as _models  # noqa: F401
 
-        Base.metadata.create_all(bind=engine)
+        if settings.ENVIRONMENT in {"staging", "production"}:
+            require_current_schema()
+        else:
+            Base.metadata.create_all(bind=engine)
 
         summary: Dict[str, Any] = {
             "restored_from_stratus": restored,

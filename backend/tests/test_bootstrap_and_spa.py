@@ -1,7 +1,8 @@
 """Tests for idempotent startup database seeding, admin bootstrap, and SPA fallback routing."""
 from __future__ import annotations
 
-from sqlalchemy import create_engine
+import pytest
+from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.config import settings
@@ -15,6 +16,19 @@ def _make_memory_db():
     Base.metadata.create_all(bind=engine)
     Session = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     return Session()
+
+
+def test_hosted_bootstrap_rejects_unmigrated_database(monkeypatch):
+    """Hosted startup must not create unstamped tables alongside Alembic."""
+    from backend.app.db import bootstrap, database
+
+    engine = create_engine("sqlite:///:memory:")
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(settings, "ENVIRONMENT", "staging")
+    monkeypatch.setattr(bootstrap, "_restore_sqlite_from_stratus", lambda **kw: False)
+    with pytest.raises(RuntimeError, match="alembic upgrade head"):
+        bootstrap.ensure_database_ready()
+    assert inspect(engine).get_table_names() == []
 
 
 def test_seed_jobs_companies_and_questions_idempotent():

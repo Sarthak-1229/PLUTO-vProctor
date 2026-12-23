@@ -279,6 +279,9 @@ class WorkerDaemon:
 
     def run_forever(self) -> None:
         logger.info("Starting PLUTO worker %s (concurrency=%d)", self.worker_id, self.concurrency)
+        if settings.ENVIRONMENT in {"staging", "production"}:
+            from backend.app.db.bootstrap import require_current_schema
+            require_current_schema()
         try:
             with SessionLocal() as db:
                 summary = reconcile_stuck_jobs(db)

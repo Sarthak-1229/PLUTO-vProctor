@@ -46,11 +46,8 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     """Manage application startup and shutdown lifecycle cleanly."""
     logger.info(f"Starting {settings.APP_NAME} in {settings.ENVIRONMENT} mode...")
     settings.validate_runtime_safety()
-    try:
-        from backend.app.db.bootstrap import ensure_database_ready
-        ensure_database_ready()
-    except Exception as exc:
-        logger.warning(f"Database bootstrap warning: {exc}")
+    from backend.app.db.bootstrap import ensure_database_ready
+    ensure_database_ready()
     job_queue.start_workers()
     try:
         yield
