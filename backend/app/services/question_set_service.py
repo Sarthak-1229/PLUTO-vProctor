@@ -389,7 +389,8 @@ def populate_room_questions(
             return room_questions
 
     # Fallback to catalog questions for the job/domain
-    query = db.query(Question)
+    catalog = db.query(Question).filter(Question.split.in_(("train", "val")), Question.spoken_ok.is_(True))
+    query = catalog
     if default_job_id:
         job = db.query(Job).filter(Job.id == default_job_id).first()
         domains = list(getattr(job, "question_domains", None) or []) if job else []
@@ -398,7 +399,7 @@ def populate_room_questions(
             query = query.filter(or_(*(Question.domain.ilike(f"%{d}%") for d in domains if str(d).strip())))
     catalog_qs = query.limit(limit).all()
     if not catalog_qs:
-        catalog_qs = db.query(Question).limit(limit).all()
+        catalog_qs = catalog.limit(limit).all()
 
     for idx, cq in enumerate(catalog_qs, start=1):
         q_text = getattr(cq, "question", getattr(cq, "question_text", getattr(cq, "text", "")))

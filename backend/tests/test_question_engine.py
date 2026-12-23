@@ -1,10 +1,11 @@
 """Tests for question filtering, selection engine, and interview start API."""
 from pathlib import Path
+import json
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.app.main import app
-from backend.app.services.question_service import question_service
+from backend.app.services.question_service import QUESTIONS_JSON, question_service
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 client = TestClient(app)
@@ -12,9 +13,31 @@ client = TestClient(app)
 
 def test_question_service_loads_dataset():
     """Verify question service loaded spoken questions and precomputed embeddings."""
-    assert len(question_service.spoken_questions) >= 1700
+    expected = {
+        q["id"] for q in json.loads(QUESTIONS_JSON.read_text(encoding="utf-8"))
+        if q["split"] != "test" and q["spoken_ok"]
+    }
+    assert expected
+    assert {q["id"] for q in question_service.spoken_questions} == expected
+    assert not any(q["split"] == "test" for q in question_service.questions_by_id.values())
     assert question_service.embeddings is not None
     assert question_service.embeddings.shape[1] == 384
+
+
+def test_neighbor_search_skips_held_out_rows_without_shifting_embeddings(monkeypatch):
+    """The embedding matrix is indexed by the original full dataset."""
+    import numpy as np
+    from unittest.mock import Mock
+    from backend.app.services.question_service import QuestionService
+
+    service = QuestionService()
+    rows = json.loads(QUESTIONS_JSON.read_text(encoding="utf-8"))
+    held = next(q["id"] for q in rows if q["split"] == "test")
+    allowed = service.spoken_questions[0]["id"]
+    service.qid_to_emb_idx = {held: 0, allowed: 1}
+    service.embeddings = np.array([[1.0], [0.8]])
+    monkeypatch.setattr(service, "_st_model", Mock(encode=lambda *args, **kwargs: np.array([1.0])))
+    assert [q["id"] for q in service.find_nearest_neighbors("sample", k=1)] == [allowed]
 
 
 def test_question_selection_pipeline():

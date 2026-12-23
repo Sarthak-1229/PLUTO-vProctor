@@ -43,6 +43,8 @@ class QuestionService:
             all_q = json.load(f)
 
         for q in all_q:
+            if q.get("split") not in {"train", "val"}:
+                continue
             qid = q["id"]
             self.questions_by_id[qid] = q
             if q.get("spoken_ok", True):
@@ -292,15 +294,19 @@ class QuestionService:
             q_emb = model.encode(query_text, normalize_embeddings=True)
             # Dot product with normalized embeddings = cosine similarity
             sims = np.dot(self.embeddings, q_emb)
-            top_indices = np.argsort(sims)[::-1][:k]
+            # Keep the original row mapping and filter before taking the top k.
+            top_indices = np.argsort(sims)[::-1]
 
             ids_list = list(self.qid_to_emb_idx.keys())
             results = []
             for idx in top_indices:
                 if idx < len(ids_list):
                     qid = ids_list[idx]
-                    if qid in self.questions_by_id:
-                        results.append(self.questions_by_id[qid])
+                    question = self.questions_by_id.get(qid)
+                    if question and question.get("spoken_ok", True):
+                        results.append(question)
+                        if len(results) >= k:
+                            break
             return results
         except Exception:
             return self.spoken_questions[:k]

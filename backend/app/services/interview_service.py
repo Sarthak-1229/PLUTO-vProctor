@@ -120,6 +120,8 @@ class InterviewService:
         if not curr_q:
             db_q = db.query(Question).filter(Question.id == current_question_id).first()
             if db_q:
+                if db_q.split not in {"train", "val"} or not db_q.spoken_ok:
+                    return None
                 curr_q = {
                     "id": db_q.id,
                     "question": db_q.question,
