@@ -223,9 +223,16 @@ class Settings(BaseSettings):
 
     # Speech-to-Text Settings (ASR)
     ASR_PROVIDER: str = "auto"  # "auto", "deepgram", "groq", "zoho_quickml", "assemblyai", "faster_whisper"
+    ASR_PROVIDER_ORDER: str = "deepgram,faster_whisper"  # Ordered failover chain; groq/quickml off unless enabled
+    GROQ_WHISPER_ENABLED: bool = False
     GROQ_API_KEY: str = ""
     GROQ_WHISPER_MODEL: str = "whisper-large-v3-turbo"
     DEEPGRAM_API_KEY: str = ""
+    DEEPGRAM_MODEL: str = "nova-2"  # Configurable: "nova-2" or "nova-3" ($0.0043/min monolingual PAYG)
+    DEEPGRAM_PRICE_PER_MIN: float = Field(default=0.0043, ge=0.0, le=1.0)
+    DEEPGRAM_BUDGET_USD: float = Field(default=200.0, ge=0.0, le=100000.0)
+    DEEPGRAM_WARN_PCT_1: float = Field(default=50.0, ge=1.0, le=100.0)
+    DEEPGRAM_WARN_PCT_2: float = Field(default=80.0, ge=1.0, le=100.0)
     ASSEMBLYAI_API_KEY: str = ""
     # Zoho QuickML Zia Speech-to-Text (uses QML_ prefix to avoid Catalyst reserved ZOHO_/CATALYST_ env prefixes)
     QML_PROJECT_ID: str = "73453000000046001" if _IN_CATALYST_APPSAIL else ""
