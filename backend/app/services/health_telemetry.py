@@ -12,6 +12,7 @@ from typing import Any, Deque, Dict, Optional, Tuple
 import httpx
 
 from backend.app.config import settings
+from backend.app.services.provider_diagnostics import provider_error
 
 logger = logging.getLogger("pluto.health_telemetry")
 
@@ -121,7 +122,7 @@ class HealthTelemetry:
                     "checked_at": checked_at,
                 }
             except Exception as exc:
-                err = f"{type(exc).__name__}: {exc}"
+                err = provider_error(exc)
                 with self._lock:
                     self.llm_ok = False
                     self.llm_check_error = err
