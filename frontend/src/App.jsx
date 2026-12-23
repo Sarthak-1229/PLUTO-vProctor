@@ -11,6 +11,7 @@ import {
 } from './utils/authClient'
 import { uploadRecordingChunked } from './utils/chunkedUpload'
 import { classifyAnalysisStatus, nextPollDelayMs, POLL_MAX_CONSECUTIVE_ERRORS } from './utils/processingState'
+import { extractApiErrorMessage } from './utils/apiError'
 import { Navbar } from './components/Navbar'
 import { BrowserSupportBanner } from './components/BrowserSupportBanner'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -93,6 +94,7 @@ function MainApp() {
   const [reportData, setReportData] = useState(null)
   const [loadingScreening, setLoadingScreening] = useState(false)
   const [screeningError, setScreeningError] = useState('')
+  const [bannerError, setBannerError] = useState('')
 
   // Reset session to start over
   const handleResetSession = () => {
@@ -370,7 +372,7 @@ function MainApp() {
         let message = 'Screening request rejected by server.'
         try {
           const errJson = await res.json()
-          message = errJson?.error?.message || errJson?.detail || message
+          message = extractApiErrorMessage(res.status, errJson, message)
         } catch {
           const errText = await res.text().catch(() => '')
           if (errText) message = errText
@@ -676,14 +678,17 @@ function MainApp() {
         body: fd,
       })
       const data = await res.json()
-      if (!res.ok) throw new Error(data.detail || 'Could not start screening from saved resume.')
+      if (!res.ok) throw new Error(extractApiErrorMessage(res.status, data, 'Could not start screening from saved resume.'))
       setScreeningResult(data)
       setSessionId(data.session_id)
       setCandidateName(data.candidate_name || currentUser?.full_name || '')
       setCurrentStep('screening')
+      setScreeningError('')
       navigate('/')
     } catch (err) {
-      alert(err.message || 'Failed to launch saved-resume screening.')
+      const msg = err.message || 'Failed to launch saved-resume screening.'
+      setScreeningError(msg)
+      setBannerError(msg)
     }
   }
 
@@ -711,6 +716,24 @@ function MainApp() {
         />
 
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          {bannerError && (
+            <div
+              role="alert"
+              className="mb-6 bg-[#FFE600] border-[3px] border-black shadow-[4px_4px_0px_#000] p-4 flex items-start justify-between gap-4"
+            >
+              <div className="flex items-start gap-3">
+                <ShieldAlert className="w-5 h-5 shrink-0 mt-0.5 text-black" />
+                <p className="text-sm font-bold text-black">{bannerError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBannerError('')}
+                className="text-xs font-black uppercase px-2 py-1 border-2 border-black bg-white hover:bg-slate-100 shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {!authReady && (
             <div className="py-16 text-center font-black uppercase text-sm">
               Initializing PLUTO vProctor session...
