@@ -273,7 +273,14 @@ def build_domain_and_skill_breakdowns(
 class ReportService:
     """Service generating comprehensive evaluation reports, LLM feedback summaries, and PDFs."""
 
-    async def generate_report(self, session_id: str, db: Session, *, from_worker: bool = False) -> Dict[str, Any]:
+    async def generate_report(
+        self,
+        session_id: str,
+        db: Session,
+        *,
+        from_worker: bool = False,
+        precomputed_summary: Optional[Any] = None,
+    ) -> Dict[str, Any]:
         """Aggregate session results, compute final scores, generate LLM summary, and save report record."""
         session = db.query(InterviewSession).filter(InterviewSession.id == session_id).first()
         if not session:
@@ -531,7 +538,14 @@ class ReportService:
         existing_report = db.query(InterviewReport).filter(InterviewReport.session_id == session_id).first()
         read_only = settings.PROCESSING_MODE == "worker" and not from_worker
         summary_obj = None
-        if read_only:
+        if precomputed_summary is not None:
+            try:
+                summary_obj = ReportSummarySchema.model_validate(
+                    precomputed_summary.model_dump() if hasattr(precomputed_summary, "model_dump") else precomputed_summary
+                )
+            except ValidationError:
+                summary_obj = None
+        elif read_only:
             # Historical reports may predate structured summaries. Never mutate them on GET.
             saved = existing_report.summary if existing_report else None
             if isinstance(saved, dict):
@@ -539,12 +553,17 @@ class ReportService:
                     summary_obj = ReportSummarySchema.model_validate(saved)
                 except ValidationError:
                     pass  # Render the deterministic summary for older formats.
+        elif bool(getattr(settings, "LLM_BATCHED_MODE", True)):
+            # Option B: avoid a 2nd LLM call when batched mode is enabled; use deterministic summary if omitted.
+            summary_obj = fallback_summary()
         else:
             summary_obj = await llm_client.generate_json(
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 response_model=ReportSummarySchema,
                 fallback_factory=fallback_summary,
+                db=db,
+                session_id=session_id,
             )
 
         if not summary_obj or (not read_only and (total_spoken_words < 15 or cat_scores["technical_depth"] <= 15.0)):

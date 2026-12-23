@@ -36,6 +36,7 @@ def admin_health_detail(
     from backend.app.services.asr_budget import get_deepgram_budget_snapshot
     from backend.app.services.durable_job_queue import get_queue_and_worker_health
     from backend.app.services.health_telemetry import health_telemetry
+    from backend.app.services.llm_budget import get_llm_quota_snapshot, get_shared_metrics
 
     if refresh_models:
         health_telemetry.check_llm_models_sync()
@@ -48,11 +49,14 @@ def admin_health_detail(
         "failed_runs": db.query(IngestionRun).filter_by(status="FAILED").count(),
     }
     payload["deepgram_budget"] = get_deepgram_budget_snapshot(db)
+    payload["llm_quota"] = get_llm_quota_snapshot(db, provider="groq")
+    payload["shared_metrics"] = get_shared_metrics(db)
     # Also surface top-level fields requested for dashboards/alerts
     payload["worker_alive"] = payload["queue"]["worker_alive"]
     payload["oldest_queued_job_age"] = payload["queue"]["oldest_queued_job_age"]
     payload["worker_alert"] = payload["queue"]["worker_alert"]
     payload["asr_budget_alerts"] = payload["deepgram_budget"]["alerts"]
+    payload["llm_quota_alerts"] = payload["llm_quota"]["alerts"]
     return payload
 
 

@@ -435,20 +435,100 @@ class LLMClient:
         user_prompt: str,
         response_model: Optional[Type[T]] = None,
         fallback_factory: Optional[callable] = None,
+        db: Optional[Any] = None,
+        session_id: Optional[str] = None,
+        est_output_tokens: int = 350,
     ) -> Optional[Any]:
         """Generate structured JSON (cloud bypasses Ollama on failure; local uses _GPU_LOCK)."""
         from backend.app.services.health_telemetry import health_telemetry
+        from backend.app.services.llm_budget import (
+            check_llm_quota_available,
+            estimate_tokens,
+            increment_shared_metric,
+            parse_llm_provider_order,
+            record_llm_usage,
+        )
 
         cloud_mode = self._is_cloud_configured()
         if cloud_mode:
-            quickml_result = await self._try_quickml_async(system_prompt, user_prompt, response_model)
-            if quickml_result is not None:
-                health_telemetry.record_llm_call(used_fallback=False)
-                return quickml_result
-            secondary = await self._secondary_async(system_prompt, user_prompt, response_model)
+            est_in = estimate_tokens(system_prompt) + estimate_tokens(user_prompt)
+            order = parse_llm_provider_order()
+            endpoint, _key, model_name = self._resolve_cloud_llm_config()
+            primary_name = "quickml" if ("quickml" in endpoint.lower() or "zoho" in endpoint.lower()) else "groq"
+            if primary_name not in order:
+                order = [primary_name] + order
+            # If a separate secondary QuickML endpoint+key is configured, allow failover even when
+            # LLM_PROVIDER_ORDER only names the primary provider.
+            has_separate_quickml = bool(
+                settings.QUICKML_ENDPOINT.strip()
+                and settings.QUICKML_API_KEY.strip()
+                and settings.QUICKML_ENDPOINT.strip().rstrip("/").removesuffix("/chat/completions")
+                != endpoint.rstrip("/").removesuffix("/chat/completions")
+            )
+            if has_separate_quickml and "quickml" not in order:
+                order.append("quickml")
+
+            for prov_name in order:
+                if prov_name == primary_name:
+                    allowed, reason = check_llm_quota_available(db, primary_name, est_in, est_output_tokens)
+                    if not allowed:
+                        if db is not None:
+                            record_llm_usage(
+                                db,
+                                provider=primary_name,
+                                model=model_name,
+                                input_tokens=0,
+                                output_tokens=0,
+                                request_count=0,
+                                status="quota_blocked",
+                                session_id=session_id,
+                            )
+                            increment_shared_metric(db, "llm_quota_blocked_total")
+                        continue
+                    primary_res = await self._try_quickml_async(system_prompt, user_prompt, response_model)
+                    if primary_res is not None:
+                        health_telemetry.record_llm_call(used_fallback=False)
+                        if db is not None:
+                            out_est = estimate_tokens(primary_res.model_dump_json() if hasattr(primary_res, "model_dump_json") else str(primary_res))
+                            record_llm_usage(
+                                db,
+                                provider=primary_name,
+                                model=model_name,
+                                input_tokens=est_in,
+                                output_tokens=out_est,
+                                status="ok",
+                                session_id=session_id,
+                            )
+                        return primary_res
+                elif prov_name == "quickml":
+                    secondary = await self._secondary_async(system_prompt, user_prompt, response_model)
+                    if secondary is not None:
+                        health_telemetry.record_llm_call(used_fallback=True)
+                        if db is not None:
+                            out_est = estimate_tokens(secondary.model_dump_json() if hasattr(secondary, "model_dump_json") else str(secondary))
+                            record_llm_usage(
+                                db,
+                                provider="quickml",
+                                model=getattr(settings, "QUICKML_MODEL", "") or model_name,
+                                input_tokens=est_in,
+                                output_tokens=out_est,
+                                status="ok",
+                                session_id=session_id,
+                            )
+                        return secondary
+
             health_telemetry.record_llm_call(used_fallback=True)
-            if secondary is not None:
-                return secondary
+            if db is not None:
+                record_llm_usage(
+                    db,
+                    provider=primary_name,
+                    model=model_name,
+                    input_tokens=0,
+                    output_tokens=0,
+                    request_count=0,
+                    status="fallback",
+                    session_id=session_id,
+                )
             return fallback_factory() if fallback_factory is not None else None
 
         # Layer 2: Local Ollama (local workstation only, protected by _GPU_LOCK)

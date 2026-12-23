@@ -274,10 +274,13 @@ class AnalysisService:
             whisper_words = audio_res.get("words", [])
             num_q = len(session_questions)
 
+            precomputed_summary = None
             if num_q > 0 and (settings.PROCESSING_MODE == "worker" or whisper_transcript or whisper_words):
                 missing_transcript_count = sum(
                     1 for s_q in session_questions if not s_q.transcript or len(s_q.transcript.strip().split()) < 3
                 )
+                tech_batch_items: List[Dict[str, Any]] = []
+                tech_sq_by_id: Dict[str, SessionQuestion] = {}
                 for sq in session_questions:
                     if sq.start_time_sec is not None and sq.end_time_sec is not None and whisper_words:
                         cand_words = [
@@ -291,7 +294,6 @@ class AnalysisService:
                         if whisper_transcript and len(whisper_transcript.split()) >= 3:
                             sq.transcript = whisper_transcript
 
-                    # Always grade with the authoritative transcript
                     q_rel = sq.question_rel
                     q_text = sq.custom_question_text or (q_rel.question if q_rel else "Introductory Question")
                     ref_ans = q_rel.answer if q_rel else ""
@@ -300,6 +302,16 @@ class AnalysisService:
                     if sq.is_warmup:
                         from backend.app.services.report_service import score_warmup_intro
                         sq.answer_score = score_warmup_intro(sq.transcript or "")
+                    elif bool(getattr(settings, "LLM_BATCHED_MODE", True)):
+                        item_key = str(sq.id)
+                        tech_sq_by_id[item_key] = sq
+                        tech_batch_items.append({
+                            "id": item_key,
+                            "question": q_text,
+                            "reference_answer": ref_ans,
+                            "expected_keywords": exp_kw,
+                            "transcript": sq.transcript or "",
+                        })
                     else:
                         sq.answer_score = await answer_eval_service.evaluate_answer(
                             question=q_text,
@@ -307,6 +319,20 @@ class AnalysisService:
                             expected_keywords=exp_kw,
                             candidate_transcript=sq.transcript or "",
                         )
+
+                if tech_batch_items:
+                    role_title = session.job.title if session.job else "Software Engineer"
+                    scores_map, batched_summary = await answer_eval_service.evaluate_interview_batched(
+                        tech_batch_items,
+                        candidate_name=session.candidate_name or "Candidate",
+                        role_title=role_title,
+                        db=db,
+                        session_id=session_id,
+                    )
+                    for item_key, sq_obj in tech_sq_by_id.items():
+                        sq_obj.answer_score = scores_map[item_key]
+                    if batched_summary is not None:
+                        precomputed_summary = batched_summary
 
             # Persist actual ASR provider on session metadata so reports & PDFs display it transparently (FE-7)
             asr_provider_used = str(audio_res.get("provider_name") or settings.ASR_PROVIDER or "unknown")
@@ -317,7 +343,12 @@ class AnalysisService:
             if settings.PROCESSING_MODE == "worker":
                 from backend.app.services.report_service import report_service
                 db.flush()
-                await report_service.generate_report(session_id, db, from_worker=True)
+                await report_service.generate_report(
+                    session_id,
+                    db,
+                    from_worker=True,
+                    precomputed_summary=precomputed_summary,
+                )
             db.commit()
 
             final_result = {

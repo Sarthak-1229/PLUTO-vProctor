@@ -216,21 +216,27 @@ class InterviewService:
                 reason="Fallback: No follow-up needed.",
             )
 
-        timeout_sec = float(getattr(settings, "FOLLOWUP_LLM_TIMEOUT_SEC", 3.0) or 3.0)
-        try:
-            result: Optional[FollowUpResponse] = await asyncio.wait_for(
-                llm_client.generate_json(
-                    system_prompt=system_prompt,
-                    user_prompt=user_prompt,
-                    response_model=FollowUpResponse,
-                    fallback_factory=fallback,
-                ),
-                timeout=timeout_sec,
-            )
-        except asyncio.TimeoutError:
-            from backend.app.services.health_telemetry import health_telemetry
-            health_telemetry.record_llm_call(used_fallback=True)
+        # Option B: deterministic unused spoken dataset question by default (0 live LLM calls, zero stall).
+        if not bool(getattr(settings, "LLM_LIVE_FOLLOWUP_ENABLED", False)):
             result = fallback()
+        else:
+            timeout_sec = float(getattr(settings, "FOLLOWUP_LLM_TIMEOUT_SEC", 3.0) or 3.0)
+            try:
+                result = await asyncio.wait_for(
+                    llm_client.generate_json(
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        response_model=FollowUpResponse,
+                        fallback_factory=fallback,
+                        db=db,
+                        session_id=session_id,
+                    ),
+                    timeout=timeout_sec,
+                )
+            except asyncio.TimeoutError:
+                from backend.app.services.health_telemetry import health_telemetry
+                health_telemetry.record_llm_call(used_fallback=True)
+                result = fallback()
 
         if result and result.has_follow_up:
             chosen = next((q for q in choices if q.question == result.follow_up_question.strip()), None)

@@ -48,9 +48,20 @@ class HealthTelemetry:
         while events and events[0][0] < cutoff:
             events.popleft()
 
+    def _bump_shared(self, metric_key: str, delta: int = 1) -> None:
+        """Persist counter increment to shared provider_runtime_metrics table (best-effort)."""
+        try:
+            from backend.app.db.database import SessionLocal
+            from backend.app.services.llm_budget import increment_shared_metric
+            with SessionLocal() as db:
+                increment_shared_metric(db, metric_key, delta)
+        except Exception:
+            pass
+
     def record_retrieval_fallback(self) -> None:
         with self._lock:
             self.retrieval_fallbacks_total += 1
+        self._bump_shared("retrieval_fallbacks_total")
 
     def record_llm_call(self, *, used_fallback: bool = False) -> None:
         now = time.monotonic()
@@ -60,6 +71,9 @@ class HealthTelemetry:
                 self.llm_fallbacks_total += 1
             self._llm_events_1h.append((now, bool(used_fallback)))
             self._prune_window(self._llm_events_1h, now)
+        self._bump_shared("llm_calls_total")
+        if used_fallback:
+            self._bump_shared("llm_fallbacks_total")
 
     def record_asr_call(self, *, used_fallback: bool = False) -> None:
         now = time.monotonic()
@@ -69,6 +83,9 @@ class HealthTelemetry:
                 self.asr_fallbacks_total += 1
             self._asr_events_1h.append((now, bool(used_fallback)))
             self._prune_window(self._asr_events_1h, now)
+        self._bump_shared("asr_calls_total")
+        if used_fallback:
+            self._bump_shared("asr_fallbacks_total")
 
     def set_circuit_breaker_state(self, state: str) -> None:
         with self._lock:
