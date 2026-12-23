@@ -236,7 +236,9 @@ def test_idempotent_analysis_halfway_failure_and_retry():
             def analyze_audio(self, *_a, **_kw):
                 return fake_audio
 
-        with patch.object(analysis_service, "_video_pipeline", _FakeVP()), patch.object(
+        with patch.object(settings, "LLM_BATCHED_MODE", False), patch.object(
+            analysis_service, "_video_pipeline", _FakeVP()
+        ), patch.object(
             analysis_service, "_audio_pipeline", _FakeAP()
         ), patch(
             "backend.app.services.answer_eval_service.answer_eval_service.evaluate_answer",
@@ -250,7 +252,9 @@ def test_idempotent_analysis_halfway_failure_and_retry():
         assert [e.type for e in ev_after_fail] == ["TAB_BLUR"]
 
         fixed_score = {"final_score": 82.5, "algorithmic_score": 82.5}
-        with patch.object(analysis_service, "_video_pipeline", _FakeVP()), patch.object(
+        with patch.object(settings, "LLM_BATCHED_MODE", False), patch.object(
+            analysis_service, "_video_pipeline", _FakeVP()
+        ), patch.object(
             analysis_service, "_audio_pipeline", _FakeAP()
         ), patch(
             "backend.app.services.answer_eval_service.answer_eval_service.evaluate_answer",

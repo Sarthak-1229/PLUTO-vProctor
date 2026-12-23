@@ -83,6 +83,7 @@ def test_worker_mode_http_requests_never_run_grading_or_summary(monkeypatch):
     from backend.app.services.answer_eval_service import answer_eval_service
 
     monkeypatch.setattr(settings, "PROCESSING_MODE", "worker")
+    monkeypatch.setattr(settings, "LLM_BATCHED_MODE", False)
     grade = AsyncMock(return_value={})
     summary = AsyncMock(return_value=None)
     monkeypatch.setattr(answer_eval_service, "evaluate_answer", grade)
