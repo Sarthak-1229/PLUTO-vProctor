@@ -681,3 +681,33 @@ class UnmetRoleDemand(Base):
     role_family_id = Column(String(64), ForeignKey("role_families.id", ondelete="CASCADE"), primary_key=True)
     views_count = Column(Integer, nullable=False, default=0)
     last_viewed_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+
+
+class LLMUsageLog(Base):
+    """Shared DB-backed LLM request and token accounting for org-wide free-tier quota enforcement."""
+    __tablename__ = "llm_usage_logs"
+    __table_args__ = (
+        Index("ix_llm_usage_logs_provider_date", "provider", "usage_date_ist"),
+        Index("ix_llm_usage_logs_provider_created", "provider", "created_at"),
+        Index("ix_llm_usage_logs_session_id", "session_id"),
+    )
+
+    id = Column(String(64), primary_key=True)
+    session_id = Column(String(64), ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True)
+    provider = Column(String(40), nullable=False)
+    model = Column(String(80), nullable=True)
+    usage_date_ist = Column(String(10), nullable=False)  # YYYY-MM-DD in Asia/Kolkata
+    request_count = Column(Integer, nullable=False, default=1)
+    input_tokens = Column(Integer, nullable=False, default=0)
+    output_tokens = Column(Integer, nullable=False, default=0)
+    status = Column(String(24), nullable=False, default="ok")  # ok | fallback | quota_blocked | error
+    created_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+
+
+class ProviderRuntimeMetric(Base):
+    """Shared cross-process (web + worker) atomic counter table surviving restarts."""
+    __tablename__ = "provider_runtime_metrics"
+
+    metric_key = Column(String(96), primary_key=True)
+    value = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime, nullable=False, default=_utcnow_naive, onupdate=_utcnow_naive)

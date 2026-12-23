@@ -190,6 +190,14 @@ class Settings(BaseSettings):
     LLM_CB_WINDOW_SECONDS: int = Field(default=60, ge=10, le=600)
     LLM_CB_COOLDOWN_SECONDS: int = Field(default=60, ge=5, le=600)
     FOLLOWUP_LLM_TIMEOUT_SEC: float = Field(default=3.0, gt=0.2, le=30.0)
+    LLM_PROVIDER_ORDER: str = "groq"  # Comma-separated: e.g. "quickml,groq" once QuickML billing/balance confirmed
+    LLM_BATCHED_MODE: bool = True  # Option B: 1 batched rubric+summary LLM call per interview
+    LLM_ANSWER_MAX_CHARS: int = Field(default=1800, ge=200, le=8000)  # ~450 tokens (covers 60-120s spoken answer)
+    LLM_LIVE_FOLLOWUP_ENABLED: bool = False  # Deterministic unused spoken dataset question by default (0 live LLM calls)
+    GROQ_FREE_RPM_LIMIT: int = Field(default=10, ge=1, le=1000)
+    GROQ_FREE_RPD_LIMIT: int = Field(default=100, ge=1, le=100000)
+    GROQ_FREE_TPM_LIMIT: int = Field(default=8000, ge=100, le=10000000)
+    GROQ_FREE_TPD_LIMIT: int = Field(default=200000, ge=1000, le=100000000)
     REQUIRE_LLM_READY: bool = False
     EMBEDDING_BACKEND: Literal["auto", "torch", "onnx", "tfidf"] = "auto"
     MAX_INTERVIEWS_PER_USER_PER_DAY: int = Field(default=10, ge=0, le=500)
