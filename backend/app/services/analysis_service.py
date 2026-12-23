@@ -195,6 +195,7 @@ class AnalysisService:
                             tts_windows=tts_windows_collected if tts_windows_collected else None,
                             keywords=domain_keywords if domain_keywords else None,
                             progress_callback=update_audio_p,
+                            session_id=session_id,
                         )
                     except (ImportError, ModuleNotFoundError) as exc:
                         print(f"[AnalysisService] Audio ML dependency unavailable in hosted runtime ({exc}); using live transcript fallback.")
@@ -273,7 +274,7 @@ class AnalysisService:
             whisper_words = audio_res.get("words", [])
             num_q = len(session_questions)
 
-            if num_q > 0 and (whisper_transcript or whisper_words):
+            if num_q > 0 and (settings.PROCESSING_MODE == "worker" or whisper_transcript or whisper_words):
                 missing_transcript_count = sum(
                     1 for s_q in session_questions if not s_q.transcript or len(s_q.transcript.strip().split()) < 3
                 )
@@ -313,6 +314,10 @@ class AnalysisService:
             details_copy["asr_provider"] = asr_provider_used
             session.screening_details = details_copy
             session.interview_status = "ANALYZED"
+            if settings.PROCESSING_MODE == "worker":
+                from backend.app.services.report_service import report_service
+                db.flush()
+                await report_service.generate_report(session_id, db, from_worker=True)
             db.commit()
 
             final_result = {

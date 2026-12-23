@@ -234,7 +234,9 @@ async def submit_question_answer(
     ref_ans = q_rel.answer if q_rel else ""
     exp_kw = q_rel.expected_keywords if q_rel else []
 
-    if sq.is_warmup:
+    if settings.PROCESSING_MODE == "worker":
+        eval_result = {"status": "pending"}
+    elif sq.is_warmup:
         from backend.app.services.report_service import score_warmup_intro
         eval_result = score_warmup_intro(clean_transcript)
     else:
