@@ -75,15 +75,8 @@ class HealthTelemetry:
 
     def check_llm_models_sync(self, timeout_seconds: float = 8.0) -> Dict[str, Any]:
         """Query provider /models endpoint and verify configured LLM_MODEL exists (never logs keys)."""
-        endpoint = (settings.LLM_ENDPOINT or settings.QUICKML_ENDPOINT or "").strip().rstrip("/")
-        api_key = (
-            settings.LLM_API_KEY
-            or os.environ.get("LLM_API_KEY", "")
-            or os.environ.get("GROQ_API_KEY", "")
-            or settings.QUICKML_API_KEY
-            or ""
-        ).strip()
-        model_name = (settings.QUICKML_MODEL or settings.LLM_MODEL or "qwen2.5:3b").strip()
+        from backend.app.services.llm_client import LLMClient
+        endpoint, api_key, model_name = LLMClient._resolve_cloud_llm_config()
         checked_at = _utcnow_iso()
 
         if endpoint and api_key:
@@ -161,7 +154,7 @@ class HealthTelemetry:
     def _infer_asr_status(self) -> tuple[bool, str, Optional[str]]:
         provider = (getattr(settings, "ASR_PROVIDER", "auto") or "auto").strip().lower()
         has_deepgram = bool(getattr(settings, "DEEPGRAM_API_KEY", "") or os.environ.get("DEEPGRAM_API_KEY", ""))
-        has_groq = bool(getattr(settings, "GROQ_API_KEY", "") or os.environ.get("GROQ_API_KEY", "") or settings.LLM_API_KEY)
+        has_groq = settings.GROQ_WHISPER_ENABLED and bool(getattr(settings, "GROQ_API_KEY", "") or os.environ.get("GROQ_API_KEY", "") or settings.LLM_API_KEY)
         has_assembly = bool(getattr(settings, "ASSEMBLYAI_API_KEY", "") or os.environ.get("ASSEMBLYAI_API_KEY", ""))
         has_faster_whisper = False
         try:
@@ -186,8 +179,9 @@ class HealthTelemetry:
 
     def snapshot(self) -> Dict[str, Any]:
         asr_ok, asr_provider, asr_err = self._infer_asr_status()
-        llm_provider = "cloud_openai_compat" if (settings.LLM_ENDPOINT or settings.QUICKML_ENDPOINT) else "ollama_local"
-        llm_model = (settings.QUICKML_MODEL or settings.LLM_MODEL or "qwen2.5:3b").strip()
+        from backend.app.services.llm_client import LLMClient
+        endpoint, key, llm_model = LLMClient._resolve_cloud_llm_config()
+        llm_provider = "cloud_openai_compat" if endpoint and key else "ollama_local"
         now = time.monotonic()
         with self._lock:
             self._prune_window(self._llm_events_1h, now)

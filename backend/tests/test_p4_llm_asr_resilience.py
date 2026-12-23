@@ -20,6 +20,45 @@ from backend.app.services.report_service import ReportService
 from backend.app.services.resume_profile_service import create_interview_session_from_saved_resume
 
 
+def test_cloud_diagnostics_and_generation_keep_provider_credentials_paired(monkeypatch):
+    monkeypatch.setattr(settings, "LLM_ENDPOINT", "https://primary.invalid/v1")
+    monkeypatch.setattr(settings, "LLM_API_KEY", "")
+    monkeypatch.setattr(settings, "QUICKML_ENDPOINT", "https://secondary.invalid/v1")
+    monkeypatch.setattr(settings, "QUICKML_API_KEY", "fixture")
+    monkeypatch.setattr(settings, "QUICKML_MODEL", "secondary")
+    monkeypatch.setattr(settings, "LLM_MODEL", "primary")
+    endpoint, _, model = LLMClient._resolve_cloud_llm_config()
+    assert endpoint == "https://secondary.invalid/v1/chat/completions"
+    assert model == "secondary"
+    with patch("backend.app.services.health_telemetry.httpx.Client") as client:
+        get = client.return_value.__enter__.return_value.get
+        get.return_value.status_code = 401
+        HealthTelemetry().check_llm_models_sync()
+        assert get.call_args.args[0] == "https://secondary.invalid/v1/models"
+    monkeypatch.setattr(settings, "LLM_API_KEY", "first")
+    assert LLMClient._resolve_cloud_llm_config()[2] == "primary"
+
+
+def test_secondary_generation_records_failover(monkeypatch):
+    from backend.app.services.health_telemetry import health_telemetry
+    monkeypatch.setattr(settings, "LLM_ENDPOINT", "https://primary.invalid/v1")
+    monkeypatch.setattr(settings, "LLM_API_KEY", "first")
+    monkeypatch.setattr(settings, "LLM_CLOUD_MAX_ATTEMPTS", 1)
+    monkeypatch.setattr(settings, "QUICKML_ENDPOINT", "https://secondary.invalid/v1")
+    monkeypatch.setattr(settings, "QUICKML_API_KEY", "second")
+    monkeypatch.setattr(settings, "QUICKML_MODEL", "secondary")
+    before = health_telemetry.llm_fallbacks_total
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"choices": [{"message": {"content": '{"ok": true}'}}]}
+    with patch("backend.app.services.llm_client.httpx.AsyncClient") as client:
+        post = client.return_value.__aenter__.return_value.post
+        post.side_effect = [MagicMock(status_code=429), response]
+        result = asyncio.run(LLMClient().generate_json("sys", "usr"))
+        assert result == {"ok": True}
+        assert post.call_args.kwargs["json"]["model"] == "secondary"
+    assert health_telemetry.llm_fallbacks_total == before + 1
+
+
 def test_cloud_mode_bypasses_ollama_on_failure(monkeypatch):
     """P-4: when cloud LLM is configured, failures MUST NOT fall through to local Ollama."""
     monkeypatch.setattr(settings, "LLM_ENDPOINT", "https://api.groq.com/openai/v1")

@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 import json
-import os
 import random
 import re
 import threading
@@ -24,6 +23,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from backend.app.config import settings
+from backend.app.services.provider_diagnostics import provider_error
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -252,15 +252,20 @@ class LLMClient:
             if isinstance(data, dict):
                 return _extract_cloud_text(data, response_model, self._extract_content_json)
         except Exception as exc:
-            print(f"QuickML SDK invocation skipped/error: {exc}")
+            print(f"QuickML SDK invocation skipped/error: {provider_error(exc)}")
         return None
 
     @classmethod
     def _resolve_cloud_llm_config(cls) -> tuple[str, str, str]:
-        endpoint = (settings.LLM_ENDPOINT or settings.QUICKML_ENDPOINT or "").strip()
-        api_key = (settings.LLM_API_KEY or os.environ.get("LLM_API_KEY", "") or settings.QUICKML_API_KEY or "").strip()
-        model = (settings.QUICKML_MODEL or settings.LLM_MODEL or "qwen2.5:3b").strip()
-        if endpoint and not endpoint.endswith("/chat/completions") and "/v1" in endpoint:
+        # Never pair an incomplete primary configuration with another provider's key.
+        endpoint = settings.LLM_ENDPOINT.strip()
+        api_key = settings.LLM_API_KEY.strip()
+        model = settings.LLM_MODEL.strip()
+        if not (endpoint and api_key):
+            endpoint = settings.QUICKML_ENDPOINT.strip()
+            api_key = settings.QUICKML_API_KEY.strip()
+            model = settings.QUICKML_MODEL.strip() or model
+        if endpoint.rstrip("/").endswith("/v1"):
             endpoint = endpoint.rstrip("/") + "/chat/completions"
         return endpoint, api_key, model
 
@@ -268,6 +273,17 @@ class LLMClient:
         endpoint, api_key, _model = self._resolve_cloud_llm_config()
         sdk_key = (getattr(settings, "QUICKML_ENDPOINT_KEY", "") or "").strip()
         return bool(sdk_key or (endpoint and api_key))
+
+    def _cloud_payload(self, model_name: str, system_prompt: str, user_prompt: str) -> dict:
+        return {
+            "model": model_name,
+            "messages": [
+                {"role": "system", "content": system_prompt + "\nOUTPUT ONLY VALID RAW JSON. NO MARKDOWN, NO COMMENTARY."},
+                {"role": "user", "content": user_prompt},
+            ],
+            "response_format": {"type": "json_object"},
+            "temperature": self.temperature,
+        }
 
     async def _try_quickml_async(
         self,
@@ -278,15 +294,9 @@ class LLMClient:
         """Async cloud LLM call with semaphore, circuit breaker, Retry-After & jitter backoff."""
         from backend.app.services.health_telemetry import health_telemetry
 
-        sdk_res = self._try_quickml_sdk(system_prompt, user_prompt, response_model)
-        if sdk_res is not None:
-            self.circuit_breaker.record_success()
-            health_telemetry.set_circuit_breaker_state(self.circuit_breaker.state)
-            return sdk_res
-
         endpoint, api_key, model_name = self._resolve_cloud_llm_config()
         if not endpoint or not api_key:
-            return None
+            return await asyncio.to_thread(self._try_quickml_sdk, system_prompt, user_prompt, response_model)
 
         if not self.circuit_breaker.allow_request():
             health_telemetry.set_circuit_breaker_state(self.circuit_breaker.state)
@@ -297,15 +307,7 @@ class LLMClient:
             "Content-Type": "application/json",
             "X-Catalyst-Client": "PLUTO-vProctor",
         }
-        payload = {
-            "model": model_name,
-            "messages": [
-                {"role": "system", "content": system_prompt + "\nOUTPUT ONLY VALID RAW JSON. NO MARKDOWN, NO COMMENTARY."},
-                {"role": "user", "content": user_prompt},
-            ],
-            "response_format": {"type": "json_object"},
-            "temperature": self.temperature,
-        }
+        payload = self._cloud_payload(model_name, system_prompt, user_prompt)
         max_attempts = max(1, int(getattr(settings, "LLM_CLOUD_MAX_ATTEMPTS", 3)))
         sem = self._get_async_semaphore()
 
@@ -332,11 +334,38 @@ class LLMClient:
                             delay = 0.5 * (2 ** attempt) + random.uniform(0.0, 0.25)
                             await asyncio.sleep(delay)
                             continue
-                        print(f"Cloud LLM async error after {attempt + 1} attempt(s): {exc}")
+                        print(f"Cloud LLM async error after {attempt + 1} attempt(s): {provider_error(exc)}")
                         break
 
         self.circuit_breaker.record_failure()
         health_telemetry.set_circuit_breaker_state(self.circuit_breaker.state)
+        return None
+
+    async def _secondary_async(self, system_prompt, user_prompt, response_model):
+        if not (settings.LLM_ENDPOINT.strip() and settings.LLM_API_KEY.strip()):
+            return None
+        endpoint = settings.QUICKML_ENDPOINT.strip().rstrip("/")
+        key = settings.QUICKML_API_KEY.strip()
+        primary = settings.LLM_ENDPOINT.strip().rstrip("/").removesuffix("/chat/completions")
+        if not endpoint or not key or endpoint.removesuffix("/chat/completions") == primary:
+            if settings.QUICKML_ENDPOINT_KEY:
+                return await asyncio.to_thread(self._try_quickml_sdk, system_prompt, user_prompt, response_model)
+            return None
+        if endpoint.endswith("/v1"):
+            endpoint += "/chat/completions"
+        payload = self._cloud_payload(settings.QUICKML_MODEL or settings.LLM_MODEL, system_prompt, user_prompt)
+        try:
+            async with self._get_async_semaphore():
+                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                    response = await client.post(endpoint, json=payload, headers={
+                        "Authorization": self._quickml_auth_header(key),
+                        "Content-Type": "application/json",
+                        "X-Catalyst-Client": "PLUTO-vProctor",
+                    })
+                    if response.status_code == 200:
+                        return _extract_cloud_text(response.json(), response_model, self._extract_content_json)
+        except Exception as exc:
+            print(f"Secondary QuickML async fallback skipped: {provider_error(exc)}")
         return None
 
     def _try_quickml_sync(
@@ -367,15 +396,7 @@ class LLMClient:
             "Content-Type": "application/json",
             "X-Catalyst-Client": "PLUTO-vProctor",
         }
-        payload = {
-            "model": model_name,
-            "messages": [
-                {"role": "system", "content": system_prompt + "\nOUTPUT ONLY VALID RAW JSON. NO MARKDOWN, NO COMMENTARY."},
-                {"role": "user", "content": user_prompt},
-            ],
-            "response_format": {"type": "json_object"},
-            "temperature": self.temperature,
-        }
+        payload = self._cloud_payload(model_name, system_prompt, user_prompt)
         max_attempts = max(1, int(getattr(settings, "LLM_CLOUD_MAX_ATTEMPTS", 3)))
         sem = self._get_sync_semaphore()
 
@@ -401,7 +422,7 @@ class LLMClient:
                         if attempt + 1 < max_attempts:
                             time.sleep(0.5 * (2 ** attempt) + random.uniform(0.0, 0.25))
                             continue
-                        print(f"Cloud LLM sync error after {attempt + 1} attempt(s): {exc}")
+                        print(f"Cloud LLM sync error after {attempt + 1} attempt(s): {provider_error(exc)}")
                         break
 
         self.circuit_breaker.record_failure()
@@ -424,8 +445,10 @@ class LLMClient:
             if quickml_result is not None:
                 health_telemetry.record_llm_call(used_fallback=False)
                 return quickml_result
-            # Never fall through to localhost Ollama under _GPU_LOCK when cloud mode is configured!
+            secondary = await self._secondary_async(system_prompt, user_prompt, response_model)
             health_telemetry.record_llm_call(used_fallback=True)
+            if secondary is not None:
+                return secondary
             return fallback_factory() if fallback_factory is not None else None
 
         # Layer 2: Local Ollama (local workstation only, protected by _GPU_LOCK)
@@ -457,7 +480,7 @@ class LLMClient:
                     if attempt < settings.LLM_MAX_RETRIES:
                         await asyncio.sleep(0.5)
                         continue
-                    print(f"LLM generation failed after retry: {e}")
+                    print(f"LLM generation failed after retry: {provider_error(e)}")
 
         # Layer 3: Deterministic algorithmic fallback
         health_telemetry.record_llm_call(used_fallback=True)
@@ -510,7 +533,7 @@ class LLMClient:
                 except Exception as e:
                     if attempt < settings.LLM_MAX_RETRIES:
                         continue
-                    print(f"Sync LLM call failed: {e}")
+                    print(f"Sync LLM call failed: {provider_error(e)}")
 
         # Layer 3: Deterministic fallback
         health_telemetry.record_llm_call(used_fallback=True)
