@@ -86,12 +86,13 @@ def _download_recording_for_job(
                 headers = {
                     "X-Worker-Token": token,
                     "X-Job-Id": job_id,
-                    "Range": f"bytes={offset}-{req_end}",
                 }
 
                 chunk_ok = False
                 last_err: Optional[Exception] = None
                 for attempt in range(max_retries_per_chunk + 1):
+                    # A failed stream can already have written part of this range.
+                    headers["Range"] = f"bytes={offset}-{req_end}"
                     try:
                         with client.stream("GET", url, headers=headers) as resp:
                             if resp.status_code not in (200, 206):
@@ -101,32 +102,47 @@ def _download_recording_for_job(
                                     response=resp,
                                 )
                             tot_hdr = resp.headers.get("X-Content-Length-Total")
-                            if tot_hdr and expected_total is None:
-                                expected_total = int(tot_hdr)
-                                if expected_total > max_bytes:
-                                    raise ValueError(f"Recording exceeds max cap ({expected_total} > {max_bytes} bytes).")
+                            if not tot_hdr or not 0 < int(tot_hdr) <= max_bytes:
+                                raise ValueError("Missing or invalid recording size.")
+                            if expected_total is not None and int(tot_hdr) != expected_total:
+                                raise ValueError("Recording size changed during download.")
+                            expected_total = int(tot_hdr)
                             sha_hdr = resp.headers.get("X-Content-SHA256")
-                            if sha_hdr and expected_sha256 is None:
-                                expected_sha256 = sha_hdr.strip().lower()
+                            if not sha_hdr or len(sha_hdr.strip()) != 64:
+                                raise ValueError("Missing or invalid recording checksum.")
+                            if expected_sha256 and expected_sha256 != sha_hdr.strip().lower():
+                                raise ValueError("Recording checksum changed during download.")
+                            expected_sha256 = sha_hdr.strip().lower()
+                            if resp.status_code == 206:
+                                prefix = f"bytes {offset}-"
+                                content_range = resp.headers.get("Content-Range", "")
+                                if not content_range.startswith(prefix) or not content_range.endswith(f"/{expected_total}"):
+                                    raise ValueError("Invalid recording range.")
+                                end = int(content_range[len(prefix):].split("/")[0])
+                                if not offset <= end <= min(req_end, expected_total - 1):
+                                    raise ValueError("Unexpected recording range end.")
+                            elif offset:
+                                raise ValueError("Server ignored resume offset.")
+                            else:
+                                end = expected_total - 1
 
                             for data in resp.iter_bytes(chunk_size=256 * 1024):
                                 if not data:
                                     continue
-                                if offset + len(data) > max_bytes:
-                                    raise ValueError(f"Downloaded recording exceeded max cap ({max_bytes} bytes).")
+                                if offset + len(data) > end + 1:
+                                    raise ValueError("Recording exceeds advertised range.")
                                 fh.write(data)
                                 hasher.update(data)
                                 offset += len(data)
 
-                            if expected_total is None:
-                                cr = resp.headers.get("Content-Range", "")
-                                if "/" in cr:
-                                    expected_total = int(cr.rsplit("/", 1)[1])
-                                else:
-                                    expected_total = offset
+                            if offset != end + 1:
+                                raise httpx.ReadError("Incomplete recording range.")
                         chunk_ok = True
                         break
-                    except Exception as exc:
+                    except httpx.HTTPError as exc:
+                        if offset > req_end or offset == expected_total:
+                            chunk_ok = True
+                            break
                         last_err = exc
                         if attempt >= max_retries_per_chunk:
                             break

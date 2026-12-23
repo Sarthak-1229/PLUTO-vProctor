@@ -444,6 +444,40 @@ def test_worker_media_endpoints_token_auth_and_negative_cases(monkeypatch):
         db.close()
 
 
+def test_worker_retry_after_partial_chunk_resumes_from_written_offset(monkeypatch, tmp_path):
+    """A disconnect after iter_bytes yields must not append duplicate bytes."""
+    import hashlib
+    import httpx
+    import tempfile
+    from backend.worker import _download_recording_for_job
+
+    monkeypatch.setattr(settings, "WORKER_API_BASE_URL", "https://worker.invalid")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    data = b"a" * (256 * 1024) + b"tail"
+    ranges = []
+
+    class BrokenStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield data[:-4]
+            raise httpx.ReadTimeout("interrupted stream")
+
+    def respond(request):
+        ranges.append(request.headers["Range"])
+        start = int(ranges[-1].split("=")[1].split("-")[0])
+        headers = {"X-Content-Length-Total": str(len(data)),
+                   "X-Content-SHA256": hashlib.sha256(data).hexdigest(),
+                   "Content-Range": f"bytes {start}-{len(data)-1}/{len(data)}"}
+        if len(ranges) == 1:
+            return httpx.Response(206, headers=headers, stream=BrokenStream())
+        return httpx.Response(206, headers=headers, content=data[start:])
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        path = _download_recording_for_job("j", "s", client_override=client,
+                                           chunk_bytes=len(data), sleep_fn=lambda _: None)
+    assert ranges == ["bytes=0-262147", "bytes=262144-262147"]
+    assert path.read_bytes() == data
+
+
 def test_worker_range_download_resumes_and_checksum_mismatch_fails_cleanly(monkeypatch, tmp_path):
     """Test interrupted Range download resumes from last byte and SHA-256 mismatch deletes temp & fails."""
     import hashlib
