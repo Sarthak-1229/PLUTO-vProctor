@@ -1,6 +1,7 @@
 """Interview session management, question sequencing, and RAG follow-up generation."""
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
@@ -203,12 +204,21 @@ class InterviewService:
                 reason="Fallback: No follow-up needed.",
             )
 
-        result: Optional[FollowUpResponse] = await llm_client.generate_json(
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            response_model=FollowUpResponse,
-            fallback_factory=fallback,
-        )
+        timeout_sec = float(getattr(settings, "FOLLOWUP_LLM_TIMEOUT_SEC", 3.0) or 3.0)
+        try:
+            result: Optional[FollowUpResponse] = await asyncio.wait_for(
+                llm_client.generate_json(
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    response_model=FollowUpResponse,
+                    fallback_factory=fallback,
+                ),
+                timeout=timeout_sec,
+            )
+        except asyncio.TimeoutError:
+            from backend.app.services.health_telemetry import health_telemetry
+            health_telemetry.record_llm_call(used_fallback=True)
+            result = fallback()
 
         if result and result.has_follow_up and result.follow_up_question.strip():
             # Add follow-up question to database session
