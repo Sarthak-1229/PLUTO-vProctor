@@ -308,6 +308,29 @@ def test_repeated_provider_ids_with_production_session_settings(market_db):
     assert sum(r["open_postings"] for r in get_market_roles(market_db, level="fresher")["roles"]) == 0
 
 
+def test_market_reads_release_connections_before_serialization(market_db):
+    import asyncio
+    from backend.app.routers.market import list_market_roles, get_role_detail, list_role_postings, trending_skills
+
+    sync_role_families_from_disk(market_db)
+    opened = []
+    def sessions():
+        db = sessionmaker(bind=market_db.get_bind())()
+        opened.append(db)
+        return db
+
+    for read in (
+        lambda: list_market_roles(None, None, None, sessions),
+        lambda: get_role_detail("backend-developer", sessions),
+        lambda: list_role_postings("backend-developer", None, None, None, 1, 10, sessions),
+        lambda: trending_skills(10, sessions),
+    ):
+        assert asyncio.run(read()).status_code == 200
+        assert not opened[-1].in_transaction()
+        assert asyncio.run(read()).status_code == 200
+    assert len(opened) == 4
+
+
 def test_worker_does_not_complete_a_failed_ingestion(market_db, monkeypatch):
     from contextlib import nullcontext
     from backend import worker
@@ -333,6 +356,9 @@ def test_market_endpoints_never_call_outbound_http_and_queue_refresh(market_db, 
     def _override_db():
         yield market_db
 
+    from backend.app.routers.market import market_sessions
+    factory = sessionmaker(bind=market_db.get_bind())
+    app.dependency_overrides[market_sessions] = lambda: factory
     app.dependency_overrides[get_db] = _override_db
     app.dependency_overrides[get_current_user] = lambda: admin
     app.dependency_overrides[get_user_when_auth_enabled] = lambda: admin

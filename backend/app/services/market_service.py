@@ -47,7 +47,7 @@ logger = logging.getLogger("pluto.market_service")
 
 _CACHE_LOCK = threading.Lock()
 _CACHE_TTL_SEC = 300.0  # 5 minutes
-_RESPONSE_CACHE: Dict[str, Tuple[float, Any]] = {}
+_RESPONSE_CACHE: Dict[tuple, Tuple[float, bytes]] = {}
 
 
 def _utcnow_naive() -> datetime.datetime:
@@ -59,7 +59,7 @@ def clear_market_cache() -> None:
         _RESPONSE_CACHE.clear()
 
 
-def _cache_get(key: str) -> Any:
+def get_cached_market_response(key: tuple) -> Optional[bytes]:
     now = time.monotonic()
     with _CACHE_LOCK:
         entry = _RESPONSE_CACHE.get(key)
@@ -68,12 +68,11 @@ def _cache_get(key: str) -> Any:
     return None
 
 
-def _cache_set(key: str, val: Any) -> Any:
+def cache_market_response(key: tuple, val: bytes) -> None:
     with _CACHE_LOCK:
         if len(_RESPONSE_CACHE) > 256:
             _RESPONSE_CACHE.clear()
         _RESPONSE_CACHE[key] = (time.monotonic() + _CACHE_TTL_SEC, val)
-    return val
 
 
 def _load_domain_question_counts() -> Dict[str, int]:
@@ -561,11 +560,6 @@ def get_market_roles(
     q: Optional[str] = None,
 ) -> Dict[str, Any]:
     """DB-only read of role families with real open_postings counts and coverage flags."""
-    cache_key = f"roles:{(city or '').lower()}:{(level or '').lower()}:{(q or '').lower()}"
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return cached
-
     families = db.query(RoleFamily).filter(RoleFamily.is_active == True).all()  # noqa: E712
     city_filter = (city or "").strip() or None
     stats_rows = (
@@ -632,7 +626,7 @@ def get_market_roles(
             "adzuna": {"label": "Adzuna", "url": "https://www.adzuna.in"},
         },
     }
-    return _cache_set(cache_key, payload)
+    return payload
 
 
 def get_market_role_detail(db: Session, role_family_id: str) -> Optional[Dict[str, Any]]:
@@ -648,7 +642,7 @@ def get_market_role_detail(db: Session, role_family_id: str) -> Optional[Dict[st
         .first()
     )
     freshness = get_data_freshness(db)
-    return {
+    detail = {
         "id": fam.id,
         "display_name": fam.display_name,
         "description": fam.description,
@@ -674,6 +668,7 @@ def get_market_role_detail(db: Session, role_family_id: str) -> Optional[Dict[st
         "sources": freshness["sources"],
         "is_stale": freshness["is_stale"],
     }
+    return detail
 
 
 def get_market_role_postings(
@@ -695,7 +690,7 @@ def get_market_role_postings(
     if work_mode:
         q = q.filter(func.lower(JobPosting.work_mode) == work_mode.strip().lower())
     if level:
-        q = q.filter(func.lower(JobPosting.level).like(f"%{level.strip().lower()}%"))
+        q = q.filter(func.lower(JobPosting.level).contains(level.strip().lower(), autoescape=True))
 
     total = q.count()
     offset = (max(1, page) - 1) * page_size
@@ -739,11 +734,6 @@ def get_market_role_postings(
 
 
 def get_trending_skills(db: Session, *, limit: int = 25) -> Dict[str, Any]:
-    cache_key = f"trending_skills:{limit}"
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return cached
-
     cutoff = _utcnow_naive() - datetime.timedelta(days=30)
     rows = (
         db.query(JobPosting.skills_json)
@@ -759,7 +749,7 @@ def get_trending_skills(db: Session, *, limit: int = 25) -> Dict[str, Any]:
         "data_as_of": freshness["data_as_of"],
         "is_stale": freshness["is_stale"],
     }
-    return _cache_set(cache_key, payload)
+    return payload
 
 
 def get_market_status(db: Session) -> Dict[str, Any]:
