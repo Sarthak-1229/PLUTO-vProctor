@@ -337,6 +337,18 @@ def test_worker_mode_app_import_does_not_load_heavy_ml_libs():
     assert "IMPORT_ISOLATION_OK" in proc.stdout
 
 
+def test_worker_rotation_rejects_user_signing_key(monkeypatch):
+    """A retired worker key must obey the same isolation rule as the active key."""
+    from backend.app.services.worker_auth import verify_worker_token
+
+    monkeypatch.setattr(settings, "WORKER_API_TOKEN_SECRET", uuid.uuid4().hex)
+    monkeypatch.setattr(settings, "SECRET_KEY", uuid.uuid4().hex)
+    token = mint_worker_token(job_id="job", session_id="session")
+    monkeypatch.setattr(settings, "WORKER_API_TOKEN_SECRET_PREVIOUS", settings.SECRET_KEY)
+    with pytest.raises(RuntimeError, match="separate from SECRET_KEY"):
+        verify_worker_token(token, expected_session_id="session")
+
+
 def test_worker_media_endpoints_token_auth_and_negative_cases(monkeypatch):
     """Comprehensive security & negative tests for worker-only endpoints."""
     from backend.app.services.security_service import reset_rate_limits

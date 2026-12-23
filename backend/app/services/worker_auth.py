@@ -25,15 +25,20 @@ CLOCK_SKEW_SECONDS = 30
 _EPHEMERAL_WORKER_SECRET: bytes = secrets.token_bytes(32)
 
 
+def _worker_secret(setting: str) -> bytes:
+    """Validate each configured rotation key before it is trusted."""
+    key = getattr(settings, setting).strip().encode("utf-8")
+    if key and hmac.compare_digest(key, settings.SECRET_KEY.strip().encode("utf-8")):
+        raise RuntimeError(f"{setting} must be separate from SECRET_KEY.")
+    return key
+
+
 def _active_signing_secret() -> bytes:
-    explicit = (getattr(settings, "WORKER_API_TOKEN_SECRET", "") or "").strip()
-    user_jwt_secret = (getattr(settings, "SECRET_KEY", "") or "").strip()
+    explicit = _worker_secret("WORKER_API_TOKEN_SECRET")
     env_name = (getattr(settings, "ENVIRONMENT", "") or "").strip().lower()
 
     if explicit:
-        if user_jwt_secret and hmac.compare_digest(explicit.encode("utf-8"), user_jwt_secret.encode("utf-8")):
-            raise RuntimeError("WORKER_API_TOKEN_SECRET must be separate from SECRET_KEY.")
-        return explicit.encode("utf-8")
+        return explicit
 
     if env_name in ("staging", "production"):
         raise RuntimeError("WORKER_API_TOKEN_SECRET must be configured in staging/production (separate from SECRET_KEY).")
@@ -43,9 +48,9 @@ def _active_signing_secret() -> bytes:
 
 def _verification_secrets() -> List[bytes]:
     secrets_list = [_active_signing_secret()]
-    prev = (getattr(settings, "WORKER_API_TOKEN_SECRET_PREVIOUS", "") or "").strip()
+    prev = _worker_secret("WORKER_API_TOKEN_SECRET_PREVIOUS")
     if prev:
-        secrets_list.append(prev.encode("utf-8"))
+        secrets_list.append(prev)
     return secrets_list
 
 
