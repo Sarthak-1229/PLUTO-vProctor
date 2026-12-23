@@ -318,3 +318,42 @@ The inherited work included a candidate model and experiment notes. The figures 
 | Frontend | 36 passed, 0 failed, 0 skipped. |
 | Vite production build | Passed with 1,966 modules transformed. Largest JS chunk 573.46 kB, above the 500 kB warning threshold. |
 | Browser and deployment | Fake-device browser run, Docker image, Catalyst environment and real providers remain unverified. |
+
+---
+
+## 14. Owner Action List (Tracked Status)
+
+| Item | Status | Details |
+|---|---|---|
+| Rotate exposed bootstrap admin credential & revoke sessions | **Pending owner** | Rotate in Catalyst, reset admin login, revoke sessions. Literal redacted in `files/01_AUDIT_FINDINGS.md:14` on branch `upgrade` (no history rewrite). |
+| Confirm `origin/upgrade` push of `e27afed` | **Pending owner review** | `git reflog` shows `e27afed` committed `2026-12-23 19:04:58 +0530` (`Sarthak-1229`) and pushed `16s` later (`19:05:14 +0530`, `update by push`). |
+| Install Docker Desktop | **Pending owner** | Required for live PostgreSQL 16 tests (`TEST_POSTGRES_URL`) and building `Dockerfile.worker`. |
+| Connect Context7 & Superpowers plugins | **Pending owner (UI card)** | Install from Marketplace cards in chat. |
+| Confirm Zoho QuickML credit balance & RPM/billing | **Pending owner** | Keep `LLM_PROVIDER_ORDER=groq` until confirmed in Catalyst Console. |
+| Approve `answer_relevance_model.candidate.joblib` promotion | **Pending owner** | Legacy model stays active (BM25 slot `0.0`) until approved. |
+| Adzuna written permission + API keys | **Pending owner** | Keep `ADZUNA_PUBLISHING_ENABLED=false` until Adzuna confirms public counts/trends rights in writing. |
+| Real recording path for Whisper benchmark + Deepgram 30s test | **Pending owner (Step 4)** | Confirm which recording to benchmark (`base.en` vs `small.en` vs `distil-large-v3`). |
+
+---
+
+## 15. Step 3 — LLM Budget Redesign (Option B: 1 Call / Interview)
+
+- **Real transcript measurements (`backend/app/pluto.db`, `36` non-empty answers across `7` sessions):**
+  - `min=12 chars`, `p50=136 chars` (~25 words), `avg=139.2 chars` (~25 words), `p90=298 chars` (~54 words), `p95=363 chars` (~66 words), `max=386 chars` (~70 words).
+  - Per-session total chars: max `2,154` across `13` Qs (`8` Qs = `2,141` chars).
+  - **Realistic 60–120s spoken answer sizing:** At 150 WPM × 2 min (~300 words ≈ `1,650` chars), the old `800`-char cap would truncate real long answers. Set configurable **`LLM_ANSWER_MAX_CHARS = 1800`** (~450 tokens/answer) to preserve full 60–120s answers without lowering scoring quality.
+- **Calls & tokens per interview (6 technical answers + 2 follow-ups + summary):**
+  - **Before (baseline, 9 calls):** ~`2,602` in / `565` out = **`3,167` tokens** (at stored avg 139 chars: ~`2,070` tokens). Groq free `100 RPD` = **~11 interviews/day**.
+  - **After (Option B, 1 batched call + deterministic follow-ups):**
+    - On stored demo transcripts (avg 139 chars): ~`770` in / `372` out = **`1,142` tokens/interview**.
+    - On realistic 60–120s spoken answers (avg 1,000 chars, max 1,800): ~`1,960` in / `372` out = **`2,332` tokens/interview**.
+    - Groq free `100 RPD` = **~100 interviews/day**; `200k TPD` = **~85 realistic interviews/day** (or ~175 short demos/day).
+- **Implemented:**
+  - Migration **`0011_llm_usage_and_metrics`** (`llm_usage_logs`, `provider_runtime_metrics`): SQLite round-trip verified + clean offline PostgreSQL DDL (zero PL/pgSQL, zero `_alembic_tmp`).
+  - `backend/app/services/llm_budget.py`: atomic `ON CONFLICT DO UPDATE` shared counters (survive restarts across web + worker) + org-wide IST-day RPM/RPD/TPM/TPD quota enforcement (fail-closed) + configurable `LLM_PROVIDER_ORDER` (default `"groq"`).
+  - `backend/app/services/answer_eval_service.py`: `evaluate_interview_batched(...)` + `sanitize_candidate_text(...)` (strips delimiter/tag spoofing, wraps untrusted transcripts in `<CANDIDATE_ANSWER>` blocks, forbids obeying embedded instructions, Pydantic `ge=0, le=10` clamping, **60% algorithmic + 40% LLM blend**, off-topic gate `< 0.25` blocks LLM boosts even under injection).
+  - `backend/app/services/analysis_service.py` & `report_service.py`: single batched rubric + summary call inside worker, zero extra LLM call on report generation.
+  - `backend/app/services/interview_service.py`: `LLM_LIVE_FOLLOWUP_ENABLED=false` default → deterministic unused spoken dataset question (`0` live LLM calls, zero stall).
+  - `backend/app/routers/admin.py`: `/api/admin/health/detail` exposes `llm_quota`, `llm_quota_alerts`, and `shared_metrics`.
+- **Tool installs completed:** `gitleaks 8.30.1` (winget), `GitHub CLI 2.108.0` (winget), `@playwright/test` (frontend devDependency + Chromium). PostgreSQL CLI intentionally NOT installed per owner instruction.
+
