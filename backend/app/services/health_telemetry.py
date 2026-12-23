@@ -30,6 +30,7 @@ class HealthTelemetry:
         self.llm_fallbacks_total = 0
         self.asr_calls_total = 0
         self.asr_fallbacks_total = 0
+        self.retrieval_fallbacks_total = 0
         self._llm_events_1h: Deque[Tuple[float, bool]] = deque()
         self._asr_events_1h: Deque[Tuple[float, bool]] = deque()
         self.circuit_breaker_state: str = "closed"
@@ -46,6 +47,10 @@ class HealthTelemetry:
         cutoff = now - window_sec
         while events and events[0][0] < cutoff:
             events.popleft()
+
+    def record_retrieval_fallback(self) -> None:
+        with self._lock:
+            self.retrieval_fallbacks_total += 1
 
     def record_llm_call(self, *, used_fallback: bool = False) -> None:
         now = time.monotonic()
@@ -196,6 +201,7 @@ class HealthTelemetry:
             asr_1h_fb = sum(1 for _t, fb in self._asr_events_1h if fb)
             cb_state = self.circuit_breaker_state
             emb_backend = self.embedding_backend
+            retrieval_fb = self.retrieval_fallbacks_total
             llm_ok = self.llm_ok
             llm_err = self.llm_check_error
             llm_models_count = self.llm_available_models_count
@@ -220,6 +226,7 @@ class HealthTelemetry:
             "asr_fallback_rate_last_1h": asr_1h_rate,
             "rate_limit_backend": getattr(settings, "RATE_LIMIT_BACKEND", "memory"),
             "fallback_counts": {
+                "retrieval_fallbacks_total": retrieval_fb,
                 "llm_calls_total": llm_calls,
                 "llm_fallbacks_total": llm_fb,
                 "llm_fallback_rate": round(llm_fb / llm_calls, 4) if llm_calls > 0 else 0.0,

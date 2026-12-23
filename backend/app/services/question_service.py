@@ -284,14 +284,29 @@ class QuestionService:
             self._st_model = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
         return self._st_model
 
-    def find_nearest_neighbors(self, query_text: str, k: int = 2) -> List[Dict[str, Any]]:
+    def find_nearest_neighbors(self, query_text: str, k: int = 2, *, question_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """Retrieve top-K nearest dataset Q&A pairs via cosine similarity (for RAG follow-up grounding)."""
+        def lexical_neighbors():
+            from backend.app.algorithms.similarity import tokenize
+            from backend.app.services.health_telemetry import health_telemetry
+            health_telemetry.record_retrieval_fallback()
+            terms = set(tokenize(query_text))
+            def overlap(row):
+                return len(terms.intersection(tokenize(row["question"])))
+            return sorted(self.spoken_questions, key=overlap, reverse=True)[:k]
+
         if self.embeddings is None or not self.spoken_questions:
-            return self.spoken_questions[:k]
+            return lexical_neighbors()
 
         try:
-            model = self._get_st_model()
-            q_emb = model.encode(query_text, normalize_embeddings=True)
+            if question_id is not None:
+                # Avoid model startup in live interviews. Gaps in the answer guide final selection.
+                idx = self.qid_to_emb_idx.get(question_id)
+                if idx is None or question_id not in self.questions_by_id:
+                    return lexical_neighbors()
+                q_emb = self.embeddings[idx]
+            else:
+                q_emb = self._get_st_model().encode(query_text, normalize_embeddings=True)
             # Dot product with normalized embeddings = cosine similarity
             sims = np.dot(self.embeddings, q_emb)
             # Keep the original row mapping and filter before taking the top k.
@@ -309,7 +324,7 @@ class QuestionService:
                             break
             return results
         except Exception:
-            return self.spoken_questions[:k]
+            return lexical_neighbors()
 
 
 # Global instance

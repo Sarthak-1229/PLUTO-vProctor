@@ -268,7 +268,13 @@ def test_audio_trim_drops_tts_and_silence_and_remaps_timestamps(tmp_path):
     assert 2.8 <= mapped <= 4.0
 
 
-def test_followup_timeout_uses_deterministic_fallback(isolated_db, monkeypatch):
+@pytest.mark.parametrize("mode", ["timeout", "invented", "empty"])
+def test_followup_uses_only_unused_spoken_dataset_rows(isolated_db, monkeypatch, mode):
+    from backend.app.services.interview_service import FollowUpResponse
+    from backend.app.db.models import Question, SessionQuestion
+    for ident, split, spoken in [("q_fu_2", "val", True), ("eval", "test", True), ("written", "train", False)]:
+        isolated_db.add(Question(id=ident, split=split, spoken_ok=spoken, question="How does a B-tree work?", answer="Balanced nodes."))
+
     monkeypatch.setattr(settings, "FOLLOWUP_LLM_TIMEOUT_SEC", 0.2)
     _make_job(isolated_db)
     sess = InterviewSession(
@@ -280,8 +286,9 @@ def test_followup_timeout_uses_deterministic_fallback(isolated_db, monkeypatch):
     isolated_db.commit()
 
     async def slow_generate_json(**kwargs):
-        await asyncio.sleep(2.0)
-        return None
+        if mode == "timeout":
+            await asyncio.sleep(2.0)
+        return FollowUpResponse(has_follow_up=True, follow_up_question="Invented wording")
 
     fake_q = {
         "id": "q_fu_1",
@@ -291,9 +298,12 @@ def test_followup_timeout_uses_deterministic_fallback(isolated_db, monkeypatch):
         "expected_keywords": ["b-tree", "write overhead"],
     }
 
+    neighbors = [{"id": ident, "question": "Wrong text", "answer": ""} for ident in ["eval", "written", "q_fu_1"]]
+    if mode != "empty":
+        neighbors.append({"id": "q_fu_2", "question": "Wrong text", "answer": ""})
     with (
         patch.dict("backend.app.services.question_service.question_service.questions_by_id", {"q_fu_1": fake_q}),
-        patch("backend.app.services.interview_service.question_service.find_nearest_neighbors", return_value=[]),
+        patch("backend.app.services.interview_service.question_service.find_nearest_neighbors", return_value=neighbors),
         patch("backend.app.services.interview_service.llm_client.generate_json", side_effect=slow_generate_json),
     ):
         res = asyncio.run(
@@ -305,9 +315,13 @@ def test_followup_timeout_uses_deterministic_fallback(isolated_db, monkeypatch):
             )
         )
 
-    assert res is not None
-    assert res["is_follow_up"] is True
-    assert "b-tree" in res["follow_up_question"].lower()
+    if mode == "empty":
+        assert res is None
+        return
+    assert res["follow_up_question"] == "How does a B-tree work?"
+    row = isolated_db.query(SessionQuestion).one()
+    assert row.question_id == "q_fu_2"
+    assert row.order_index == res["order_index"]
 
 
 def test_default_llm_concurrency_is_free_tier_safe():

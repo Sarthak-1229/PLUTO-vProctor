@@ -16,7 +16,7 @@ from backend.app.services.question_service import question_service
 class FollowUpResponse(BaseModel):
     """Schema for LLM generated follow-up question."""
     has_follow_up: bool = Field(description="Whether a follow up is necessary")
-    follow_up_question: str = Field(description="One concise question under 20 words")
+    follow_up_question: str = Field(description="Exact text of one supplied dataset question")
     reason: str = Field(default="", description="Reason for follow-up")
 
 
@@ -152,11 +152,23 @@ class InterviewService:
         if word_count > 120 or word_count < 3:
             return None
 
-        # Retrieve 2 nearest dataset Q&A pairs via cosine kNN
-        nearest_neighbors = question_service.find_nearest_neighbors(curr_q["question"] + " " + transcript, k=2)
-        grounding_context = "\n".join(
-            [f"- Related Q: {nn['question']}\n  Expected: {nn['answer']}" for nn in nearest_neighbors]
+        # Resolve retrieved IDs against the catalog, preserving rank and excluding prior prompts.
+        used = {qid for qid, in db.query(SessionQuestion.question_id).filter_by(session_id=session_id)}
+        used.add(current_question_id)
+        neighbors = await asyncio.to_thread(
+            question_service.find_nearest_neighbors, curr_q["question"] + " " + transcript, k=len(used) + 4,
+            question_id=current_question_id,
         )
+        ids = [row["id"] for row in neighbors if row["id"] not in used]
+        if not ids:
+            return None
+        eligible = {q.id: q for q in db.query(Question).filter(
+            Question.id.in_(ids), Question.split.in_(("train", "val")), Question.spoken_ok.is_(True),
+        )}
+        choices = [eligible[qid] for qid in ids if qid in eligible][:2]
+        if not choices:
+            return None
+        grounding_context = json.dumps([q.question for q in choices], ensure_ascii=False)
 
         # Check missed keywords from current question (supporting multi-word phrases like "data cleaning")
         exp_kw = curr_q.get("expected_keywords") or []
@@ -178,8 +190,8 @@ class InterviewService:
 
         system_prompt = (
             "You are an expert technical interviewer. The candidate gave a brief answer. "
-            "Based on the original question, candidate gaps, and the domain reference knowledge below, formulate ONE concise follow-up question "
-            "(maximum 20 words) to test deeper understanding. If the answer is already sufficient, set has_follow_up to false."
+            "Choose one question from the supplied list that addresses a gap. Copy its text exactly. "
+            "If no question fits, set has_follow_up to false."
         )
 
         user_prompt = (
@@ -195,7 +207,7 @@ class InterviewService:
                 probe_concept = missed[0]
                 return FollowUpResponse(
                     has_follow_up=True,
-                    follow_up_question=f"Could you elaborate on how {probe_concept} applies here?",
+                    follow_up_question=choices[0].question,
                     reason=f"Probing core concept '{probe_concept}' missing from answer.",
                 )
             return FollowUpResponse(
@@ -220,7 +232,15 @@ class InterviewService:
             health_telemetry.record_llm_call(used_fallback=True)
             result = fallback()
 
-        if result and result.has_follow_up and result.follow_up_question.strip():
+        if result and result.has_follow_up:
+            chosen = next((q for q in choices if q.question == result.follow_up_question.strip()), None)
+            if chosen is None:
+                from backend.app.services.health_telemetry import health_telemetry
+                health_telemetry.record_llm_call(used_fallback=True)
+                result = fallback()
+                if not result.has_follow_up:
+                    return None
+                chosen = choices[0]
             # Add follow-up question to database session
             max_order = (
                 db.query(SessionQuestion.order_index)
@@ -232,18 +252,19 @@ class InterviewService:
 
             sq_followup = SessionQuestion(
                 session_id=session_id,
-                question_id=current_question_id,
+                question_id=chosen.id,
                 order_index=next_idx,
                 is_warmup=False,
                 is_follow_up=True,
-                custom_question_text=result.follow_up_question.strip(),
+                custom_question_text=chosen.question,
             )
             db.add(sq_followup)
             db.commit()
 
             return {
                 "is_follow_up": True,
-                "follow_up_question": result.follow_up_question.strip(),
+                "follow_up_question": chosen.question,
+                "order_index": next_idx,
                 "reason": result.reason,
             }
 

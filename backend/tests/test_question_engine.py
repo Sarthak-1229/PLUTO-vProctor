@@ -40,6 +40,20 @@ def test_neighbor_search_skips_held_out_rows_without_shifting_embeddings(monkeyp
     assert [q["id"] for q in service.find_nearest_neighbors("sample", k=1)] == [allowed]
 
 
+def test_neighbor_search_prefers_precomputed_rows_and_reports_lexical_fallback(monkeypatch):
+    from backend.app.services.health_telemetry import health_telemetry
+    from backend.app.services.question_service import QuestionService
+    service = QuestionService()
+    current = service.spoken_questions[0]
+    monkeypatch.setattr(service, "_get_st_model", lambda: pytest.fail("unexpected online encoder"))
+    neighbors = service.find_nearest_neighbors(current["question"], k=2, question_id=current["id"])
+    assert current in neighbors
+    before = health_telemetry.snapshot()["fallback_counts"]["retrieval_fallbacks_total"]
+    service.embeddings = None
+    assert service.find_nearest_neighbors(current["question"], k=2)
+    assert health_telemetry.snapshot()["fallback_counts"]["retrieval_fallbacks_total"] == before + 1
+
+
 def test_question_selection_pipeline():
     """Verify question selection uses min-heap, MMR, Knapsack, and merge sort."""
     job_dict = {
