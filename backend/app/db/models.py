@@ -53,6 +53,7 @@ class Job(Base):
     skill_weights = Column(JSON, default=dict)
     question_domains = Column(JSON, default=list)
     pass_threshold = Column(Float, default=0.65)
+    is_legacy = Column(Boolean, nullable=False, default=False, server_default=text("false"))
 
     company_rel = relationship("Company", back_populates="jobs")
     sessions = relationship("InterviewSession", back_populates="job")
@@ -87,6 +88,7 @@ class InterviewSession(Base):
 
     id = Column(String(64), primary_key=True)
     job_id = Column(String(64), ForeignKey("jobs.id"), nullable=False)
+    role_family_id = Column(String(64), ForeignKey("role_families.id", ondelete="SET NULL"), nullable=True, index=True)
     candidate_user_id = Column(String(64), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     candidate_name = Column(String(128), default="Candidate")
     interview_mode = Column(String(32), nullable=False, default="self_practice", server_default="self_practice")
@@ -510,14 +512,15 @@ class ProcessingJob(Base):
             "uq_processing_jobs_one_active_per_session",
             "session_id",
             unique=True,
-            postgresql_where=text("status IN ('QUEUED', 'RUNNING', 'RETRYING')"),
-            sqlite_where=text("status IN ('QUEUED', 'RUNNING', 'RETRYING')"),
+            postgresql_where=text("session_id IS NOT NULL AND status IN ('QUEUED', 'RUNNING', 'RETRYING')"),
+            sqlite_where=text("session_id IS NOT NULL AND status IN ('QUEUED', 'RUNNING', 'RETRYING')"),
         ),
     )
 
     id = Column(String(64), primary_key=True)
-    session_id = Column(String(64), ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    session_id = Column(String(64), ForeignKey("sessions.id", ondelete="CASCADE"), nullable=True, index=True)
     kind = Column(String(32), nullable=False, default="FULL_ANALYSIS")
+    payload_json = Column(JSON, nullable=True)
     status = Column(String(24), nullable=False, default="QUEUED", index=True)  # QUEUED | RUNNING | RETRYING | COMPLETED | FAILED
     stage = Column(String(255), nullable=False, default="Queued")
     video_progress = Column(Float, nullable=False, default=0.0)
@@ -547,3 +550,127 @@ class WorkerHeartbeat(Base):
     last_heartbeat_at = Column(DateTime, nullable=False, default=_utcnow_naive, index=True)
     started_at = Column(DateTime, nullable=False, default=_utcnow_naive)
     meta_json = Column(JSON, nullable=False, default=dict)
+
+
+class ASRUsageLog(Base):
+    """Per-session and per-day ASR usage & estimated cost log for budget guarding."""
+    __tablename__ = "asr_usage_logs"
+    __table_args__ = (
+        Index("ix_asr_usage_logs_provider_date", "provider", "usage_date_ist"),
+        Index("ix_asr_usage_logs_session_id", "session_id"),
+    )
+
+    id = Column(String(64), primary_key=True)
+    session_id = Column(String(64), ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True)
+    provider = Column(String(40), nullable=False)
+    model = Column(String(64), nullable=True)
+    usage_date_ist = Column(String(10), nullable=False)  # YYYY-MM-DD in Asia/Kolkata
+    audio_seconds = Column(Float, nullable=False, default=0.0)
+    estimated_cost_usd = Column(Float, nullable=False, default=0.0)
+    status = Column(String(32), nullable=False, default="ok")  # ok | fallback | error
+    created_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+
+
+class RoleFamily(Base):
+    """Real IT job role family backed by verified dataset question coverage."""
+    __tablename__ = "role_families"
+
+    id = Column(String(64), primary_key=True)  # slug e.g. "backend-developer"
+    display_name = Column(String(128), nullable=False)
+    description = Column(Text, nullable=True)
+    aliases_json = Column(JSON, nullable=False, default=list)
+    skills_required_json = Column(JSON, nullable=False, default=list)
+    skills_preferred_json = Column(JSON, nullable=False, default=list)
+    question_domains_json = Column(JSON, nullable=False, default=list)
+    seniority_levels_json = Column(JSON, nullable=False, default=list)
+    coverage_questions = Column(Integer, nullable=False, default=0)
+    interview_supported = Column(Boolean, nullable=False, default=False)
+    is_active = Column(Boolean, nullable=False, default=True, index=True)
+
+
+class JobPosting(Base):
+    """Normalized real job posting ingested from official APIs (Adzuna IN, Jooble, Global feeds)."""
+    __tablename__ = "job_postings"
+    __table_args__ = (
+        Index("ix_job_postings_active_family_city", "is_active", "role_family_id", "location_city"),
+        Index("uq_job_postings_source_external_id", "source", "external_id", unique=True),
+    )
+
+    id = Column(String(96), primary_key=True)  # "{source}_{hash}"
+    source = Column(String(40), nullable=False, index=True)
+    external_id = Column(String(128), nullable=False, index=True)
+    title = Column(String(255), nullable=False, index=True)
+    normalized_title = Column(String(255), nullable=False, index=True)
+    company = Column(String(255), nullable=False, default="Unknown")
+    location_city = Column(String(128), nullable=True, index=True)
+    location_state = Column(String(128), nullable=True)
+    country = Column(String(16), nullable=False, default="IN")
+    work_mode = Column(String(32), nullable=False, default="Onsite")
+    level = Column(String(32), nullable=True, index=True)
+    role_family_id = Column(String(64), ForeignKey("role_families.id", ondelete="SET NULL"), nullable=True, index=True)
+    mapping_score = Column(Float, nullable=False, default=0.0)
+    mapping_method = Column(String(64), nullable=True)
+    skills_json = Column(JSON, nullable=False, default=list)
+    salary_min = Column(Float, nullable=True)
+    salary_max = Column(Float, nullable=True)
+    salary_currency = Column(String(12), nullable=True)
+    vacancies_stated = Column(Integer, nullable=True)  # ONLY when explicitly stated in posting (1..5000)
+    apply_url = Column(String(1024), nullable=False)
+    description_excerpt = Column(Text, nullable=True)
+    posted_at = Column(DateTime, nullable=True)
+    first_seen_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+    last_seen_at = Column(DateTime, nullable=False, default=_utcnow_naive, index=True)
+    missed_runs = Column(Integer, nullable=False, default=0)
+    is_active = Column(Boolean, nullable=False, default=True, index=True)
+    content_hash = Column(String(64), nullable=False, index=True)
+
+
+class RoleMarketStats(Base):
+    """Precomputed real job-market demand stats rebuilt after every ingestion run."""
+    __tablename__ = "role_market_stats"
+    __table_args__ = (
+        Index("ix_role_market_stats_family_city", "role_family_id", "city"),
+    )
+
+    id = Column(String(128), primary_key=True)  # "{role_family_id}:{city or 'ALL'}:{window}"
+    role_family_id = Column(String(64), ForeignKey("role_families.id", ondelete="CASCADE"), nullable=False, index=True)
+    city = Column(String(128), nullable=True)  # NULL = all India / all
+    window = Column(String(16), nullable=False, default="30d")
+    open_postings = Column(Integer, nullable=False, default=0)
+    api_reported_total = Column(Integer, nullable=True)
+    count_basis = Column(String(32), nullable=False, default="db_active_postings")
+    new_last_7d = Column(Integer, nullable=False, default=0)
+    top_companies_json = Column(JSON, nullable=False, default=list)
+    top_skills_json = Column(JSON, nullable=False, default=list)
+    level_split_json = Column(JSON, nullable=False, default=dict)
+    source_breakdown_json = Column(JSON, nullable=False, default=dict)
+    city_breakdown_json = Column(JSON, nullable=False, default=dict)
+    median_salary = Column(Float, nullable=True)
+    salary_currency = Column(String(12), nullable=True)
+    computed_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+
+
+class IngestionRun(Base):
+    """Audit log of each scheduled/admin job-market ingestion run per source."""
+    __tablename__ = "ingestion_runs"
+
+    id = Column(String(64), primary_key=True)
+    source = Column(String(40), nullable=False, index=True)
+    started_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+    finished_at = Column(DateTime, nullable=True)
+    status = Column(String(24), nullable=False, default="RUNNING")  # RUNNING | SUCCESS | PARTIAL | FAILED
+    fetched = Column(Integer, nullable=False, default=0)
+    inserted = Column(Integer, nullable=False, default=0)
+    updated = Column(Integer, nullable=False, default=0)
+    deactivated = Column(Integer, nullable=False, default=0)
+    api_reported_total = Column(Integer, nullable=True)
+    error = Column(Text, nullable=True)
+
+
+class UnmetRoleDemand(Base):
+    """Tracks candidate interest in unsupported role families to prioritize Q&A expansion."""
+    __tablename__ = "unmet_role_demand"
+
+    role_family_id = Column(String(64), ForeignKey("role_families.id", ondelete="CASCADE"), primary_key=True)
+    views_count = Column(Integer, nullable=False, default=0)
+    last_viewed_at = Column(DateTime, nullable=False, default=_utcnow_naive)
