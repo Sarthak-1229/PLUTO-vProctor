@@ -33,6 +33,7 @@ def admin_health_detail(
     db: Session = Depends(get_db),
 ):
     """Admin-only diagnostic health detail: LLM/ASR status, embedding backend, fallback counts, and worker queue metrics."""
+    from backend.app.services.asr_budget import get_deepgram_budget_snapshot
     from backend.app.services.durable_job_queue import get_queue_and_worker_health
     from backend.app.services.health_telemetry import health_telemetry
 
@@ -40,10 +41,18 @@ def admin_health_detail(
         health_telemetry.check_llm_models_sync()
     payload = health_telemetry.snapshot()
     payload["queue"] = get_queue_and_worker_health(db)
+    from backend.app.db.models import IngestionRun
+    from backend.app.services.market_service import get_data_freshness
+    payload["market"] = {
+        **get_data_freshness(db),
+        "failed_runs": db.query(IngestionRun).filter_by(status="FAILED").count(),
+    }
+    payload["deepgram_budget"] = get_deepgram_budget_snapshot(db)
     # Also surface top-level fields requested for dashboards/alerts
     payload["worker_alive"] = payload["queue"]["worker_alive"]
     payload["oldest_queued_job_age"] = payload["queue"]["oldest_queued_job_age"]
     payload["worker_alert"] = payload["queue"]["worker_alert"]
+    payload["asr_budget_alerts"] = payload["deepgram_budget"]["alerts"]
     return payload
 
 

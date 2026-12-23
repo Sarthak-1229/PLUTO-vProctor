@@ -274,6 +274,7 @@ class Settings(BaseSettings):
     }
 
     # Real Job-Market Ingestion Settings (P6)
+    ADZUNA_PUBLISHING_ENABLED: bool = False
     ADZUNA_APP_ID: str = ""
     ADZUNA_APP_KEY: str = ""
     ADZUNA_BASE_URL: str = "https://api.adzuna.com/v1/api"

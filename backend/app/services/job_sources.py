@@ -173,7 +173,8 @@ class AdzunaIndiaSource(JobSource):
 
     def is_enabled(self) -> bool:
         return bool(
-            (getattr(settings, "ADZUNA_APP_ID", "") or "").strip()
+            settings.ADZUNA_PUBLISHING_ENABLED
+            and (getattr(settings, "ADZUNA_APP_ID", "") or "").strip()
             and (getattr(settings, "ADZUNA_APP_KEY", "") or "").strip()
         )
 
