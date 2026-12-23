@@ -86,6 +86,55 @@ def enqueue_job(
         raise
 
 
+def enqueue_market_ingest_job(
+    db: Session,
+    *,
+    payload: Optional[Dict[str, Any]] = None,
+    max_attempts: int = 2,
+) -> ProcessingJob:
+    """Idempotently enqueue a durable MARKET_INGEST job (session_id=None)."""
+    active_market_jobs = (
+        db.query(ProcessingJob)
+        .filter(
+            ProcessingJob.kind == "MARKET_INGEST",
+            ProcessingJob.status.in_(ACTIVE_STATUSES),
+        )
+        .order_by(ProcessingJob.created_at.desc())
+    )
+    existing = active_market_jobs.first()
+    if existing is not None:
+        return existing
+
+    now = _utcnow_naive()
+    job = ProcessingJob(
+        id=f"mjob_{uuid.uuid4().hex[:14]}",
+        session_id=None,
+        kind="MARKET_INGEST",
+        payload_json=payload or {},
+        status="QUEUED",
+        stage="Queued for market ingestion",
+        video_progress=0.0,
+        audio_progress=0.0,
+        percent=0,
+        attempts=0,
+        max_attempts=max_attempts,
+        run_after=now,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(job)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing = active_market_jobs.first()
+        if existing is None:
+            raise
+        return existing
+    db.refresh(job)
+    return job
+
+
 def claim_next_job(db: Session, worker_id: str) -> Optional[ProcessingJob]:
     """Atomically claim one due job using FOR UPDATE SKIP LOCKED (Postgres) or conditional UPDATE (SQLite)."""
     now = _utcnow_naive()
@@ -188,7 +237,7 @@ def complete_job(db: Session, job_id: str, *, duration_seconds: Optional[float] 
     if job is None:
         return
     job.status = "COMPLETED"
-    job.stage = "Analysis Completed"
+    job.stage = "Ingestion Completed" if job.kind == "MARKET_INGEST" else "Analysis Completed"
     job.video_progress = 1.0
     job.audio_progress = 1.0
     job.percent = 100
@@ -222,7 +271,7 @@ def fail_job(db: Session, job_id: str, error_msg: str) -> Optional[ProcessingJob
         job.stage = f"Retry scheduled ({job.attempts}/{job.max_attempts}) in {delay_sec}s"
     else:
         job.status = "FAILED"
-        job.stage = "Analysis Failed"
+        job.stage = "Ingestion Failed" if job.kind == "MARKET_INGEST" else "Analysis Failed"
         job.completed_at = now
     db.commit()
     db.refresh(job)

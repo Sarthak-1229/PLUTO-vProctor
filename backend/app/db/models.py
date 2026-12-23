@@ -509,6 +509,13 @@ class ProcessingJob(Base):
         Index("ix_processing_jobs_claim", "status", "run_after"),
         Index("ix_processing_jobs_session_status", "session_id", "status"),
         Index(
+            "uq_processing_jobs_active_market_ingest",
+            "kind",
+            unique=True,
+            postgresql_where=text("kind = 'MARKET_INGEST' AND status IN ('QUEUED', 'RUNNING', 'RETRYING')"),
+            sqlite_where=text("kind = 'MARKET_INGEST' AND status IN ('QUEUED', 'RUNNING', 'RETRYING')"),
+        ),
+        Index(
             "uq_processing_jobs_one_active_per_session",
             "session_id",
             unique=True,
