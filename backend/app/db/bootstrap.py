@@ -626,6 +626,10 @@ def ensure_database_ready() -> Dict[str, Any]:
             summary["questions_seeded"] = _seed_questions(db)
             summary["default_users_seeded"] = _seed_default_users(db)
             summary["admin_bootstrapped"] = _ensure_bootstrap_admin(db)
+            from backend.app.services.market_service import sync_role_families_from_disk
+            summary["role_families_synced"] = sync_role_families_from_disk(db)
+            if not summary["role_families_synced"]:
+                raise RuntimeError("No role families available during catalog initialization.")
             if any(
                 [
                     summary["companies_seeded"],

@@ -155,6 +155,7 @@ from backend.app.routers.candidate import router as candidate_router
 from backend.app.routers.candidate_roadmap import router as candidate_roadmap_router
 from backend.app.routers.interview import router as interview_router
 from backend.app.routers.jobs import router as jobs_router
+from backend.app.routers.market import router as market_router
 from backend.app.routers.question_sets import router as question_sets_router
 from backend.app.routers.report import router as report_router
 from backend.app.routers.resume import router as resume_router
@@ -172,6 +173,7 @@ app.include_router(admin_rooms_router)
 app.include_router(rooms_router)
 app.include_router(question_sets_router)
 app.include_router(jobs_router)
+app.include_router(market_router)
 app.include_router(resume_router)
 app.include_router(resumes_router)
 app.include_router(interview_router)

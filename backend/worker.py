@@ -215,11 +215,32 @@ def _upload_artifact_for_job(
             client.close()
 
 
-def process_claimed_job(job_id: str, session_id: str, *, worker_id: str) -> None:
+def process_claimed_job(job_id: str, session_id: Optional[str], *, worker_id: str, kind: str = "FULL_ANALYSIS") -> None:
     """Execute one claimed processing job idempotently and update DB status/duration."""
-    from backend.app.services.analysis_service import analysis_service
-
     started = time.monotonic()
+    if kind == "MARKET_INGEST":
+        from backend.app.services.market_service import ingest_market_jobs
+        try:
+            with SessionLocal() as mdb:
+                update_job_progress(mdb, job_id, stage="Ingesting real job postings")
+                result = ingest_market_jobs(mdb)
+                outcomes = {source["status"] for source in result.get("sources", [])}
+                if "FAILED" in outcomes and "SUCCESS" not in outcomes:
+                    raise RuntimeError("All enabled job sources failed")
+                duration = time.monotonic() - started
+                complete_job(mdb, job_id, duration_seconds=duration)
+            logger.info("Worker %s completed MARKET_INGEST job %s in %.2fs: %s", worker_id, job_id, duration, result.get("total_inserted", 0))
+        except Exception as exc:
+            logger.exception("Worker %s failed MARKET_INGEST job %s: %s", worker_id, job_id, exc)
+            with SessionLocal() as fdb:
+                fail_job(fdb, job_id, f"{type(exc).__name__}: {exc}")
+        return
+
+    from backend.app.services.analysis_service import analysis_service
+    if not session_id:
+        with SessionLocal() as fdb:
+            fail_job(fdb, job_id, "ValueError: FULL_ANALYSIS job missing session_id")
+        return
     downloaded_temp: Optional[Path] = None
     is_remote = bool((getattr(settings, "WORKER_API_BASE_URL", "") or "").strip())
 
@@ -284,11 +305,11 @@ class WorkerDaemon:
                 logger.warning("Heartbeat write failed: %s", exc)
             self._stop_event.wait(interval)
 
-    def _run_job_wrapper(self, job_id: str, session_id: str) -> None:
+    def _run_job_wrapper(self, job_id: str, session_id: Optional[str], kind: str = "FULL_ANALYSIS") -> None:
         with self._active_lock:
             self._active_job_ids.add(job_id)
         try:
-            process_claimed_job(job_id, session_id, worker_id=self.worker_id)
+            process_claimed_job(job_id, session_id, worker_id=self.worker_id, kind=kind)
         finally:
             with self._active_lock:
                 self._active_job_ids.discard(job_id)
@@ -311,6 +332,7 @@ class WorkerDaemon:
 
         poll_sec = float(settings.WORKER_POLL_INTERVAL_SEC)
         last_reconcile = time.monotonic()
+        last_ingest_check = 0.0
 
         with ThreadPoolExecutor(max_workers=self.concurrency) as pool:
             while not self._stop_event.is_set():
@@ -321,6 +343,25 @@ class WorkerDaemon:
                             reconcile_stuck_jobs(rdb)
                     except Exception as exc:
                         logger.warning("Periodic reconcile error: %s", exc)
+
+                if getattr(settings, "MARKET_INGEST_ENABLED", True) and (time.monotonic() - last_ingest_check >= 300.0):
+                    last_ingest_check = time.monotonic()
+                    try:
+                        import datetime
+                        from backend.app.db.models import IngestionRun
+                        from backend.app.services.durable_job_queue import enqueue_market_ingest_job
+                        interval_h = int(getattr(settings, "MARKET_INGEST_INTERVAL_HOURS", 6))
+                        cutoff = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(hours=interval_h)
+                        with SessionLocal() as idb:
+                            recent = (
+                                idb.query(IngestionRun)
+                                .filter(IngestionRun.finished_at >= cutoff)
+                                .first()
+                            )
+                            if recent is None:
+                                enqueue_market_ingest_job(idb, payload={"trigger": "worker_schedule"})
+                    except Exception as exc:
+                        logger.warning("Periodic market ingest schedule check error: %s", exc)
 
                 with self._active_lock:
                     free_slots = self.concurrency - len(self._active_job_ids)
@@ -341,7 +382,7 @@ class WorkerDaemon:
                     self._stop_event.wait(poll_sec)
                     continue
 
-                pool.submit(self._run_job_wrapper, claimed.id, claimed.session_id)
+                pool.submit(self._run_job_wrapper, claimed.id, claimed.session_id, claimed.kind or "FULL_ANALYSIS")
 
         # Graceful shutdown: release any still-held job locks and mark worker stopped
         with self._active_lock:

@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import uuid
-from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
 
 from backend.app.config import settings
 from backend.app.db.database import SessionLocal
-from backend.app.db.models import ExternalJobPosting, Resume
+from backend.app.db.models import JobPosting, Resume
 from backend.app.main import app
 from backend.app.services.external_jobs_service import (
     build_platform_search_links,
@@ -124,27 +123,26 @@ def test_live_external_jobs_fetch_cache_and_deep_links(monkeypatch):
             "salary_text": "$40k-$55k",
             "tags": ["Python", "SQL"],
             "apply_url": "https://remotive.com/remote-jobs/data/998877",
-            "description_excerpt": "Analyze datasets using Python and SQL.",
+            "description_excerpt": "Analyze datasets using Python and SQL. 3 openings.",
             "published_at": "2026-12-20",
         }]
 
-    monkeypatch.setattr("backend.app.services.external_jobs_service._fetch_arbeitnow", lambda c: [])
-    monkeypatch.setattr("backend.app.services.external_jobs_service._fetch_remotive", _mock_fetch_remotive)
-    monkeypatch.setattr("backend.app.services.external_jobs_service._fetch_jobicy", lambda c: [])
-    monkeypatch.setattr("backend.app.services.external_jobs_service._fetch_themuse", lambda c: [])
+    from backend.app.services.job_sources import GlobalPublicFeedSource
+    from backend.app.services.market_service import ingest_market_jobs
 
     db = SessionLocal()
     try:
+        source = GlobalPublicFeedSource("remotive", _mock_fetch_remotive)
+        ingest_market_jobs(db, sources=[source], queries=[])
         payload = get_live_external_jobs(
             db,
             query="data",
-            force_refresh=True,
             candidate_skills=["Python", "SQL"],
         )
         assert len(payload["jobs"]) >= 1
         top = payload["jobs"][0]
         assert top["source"] == "remotive"
-        assert top["openings_label"] == "3 seats"
+        assert top["openings_label"] == "3 vacancies stated"
         assert top["match_score"] is not None and top["match_score"] >= 50.0
         assert top["interview_job_id"] is not None
 
@@ -153,7 +151,7 @@ def test_live_external_jobs_fetch_cache_and_deep_links(monkeypatch):
         assert "LinkedIn Jobs" in platforms
         assert "Internshala" in platforms
 
-        saved = db.query(ExternalJobPosting).filter(ExternalJobPosting.id == "remotive_998877").first()
+        saved = db.query(JobPosting).filter_by(source="remotive", external_id="998877").first()
         assert saved is not None
     finally:
         db.close()

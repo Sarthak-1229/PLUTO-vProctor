@@ -266,6 +266,23 @@ class Settings(BaseSettings):
         "resume_relevance": 0.15,    # Match to claimed skills and experience
     }
 
+    # Real Job-Market Ingestion Settings (P6)
+    ADZUNA_APP_ID: str = ""
+    ADZUNA_APP_KEY: str = ""
+    ADZUNA_BASE_URL: str = "https://api.adzuna.com/v1/api"
+    ADZUNA_COUNTRY: str = "in"
+    JOOBLE_KEY: str = ""
+    MARKET_INGEST_ENABLED: bool = True
+    MARKET_INGEST_INTERVAL_HOURS: int = Field(default=6, ge=1, le=168)
+    MARKET_STALE_HOURS: int = Field(default=24, ge=1, le=720)
+    MARKET_POSTING_EXPIRY_DAYS: int = Field(default=30, ge=1, le=365)
+    MARKET_MISSED_RUNS_LIMIT: int = Field(default=2, ge=1, le=20)
+    MARKET_API_TIMEOUT_SEC: float = Field(default=10.0, gt=0.5, le=30.0)
+    ROLE_MAPPER_MIN_SCORE: float = Field(default=6.0, ge=1.0, le=50.0)
+    ROLE_MAPPER_MIN_MARGIN: float = Field(default=2.0, ge=0.0, le=20.0)
+    ROLE_COVERAGE_MIN_QUESTIONS: int = Field(default=40, ge=1, le=1000)
+    ROLE_COVERAGE_MIN_DOMAINS: int = Field(default=2, ge=1, le=10)
+
     # Algorithm Parameters
     BM25_K1: float = 1.5
     BM25_B: float = 0.75

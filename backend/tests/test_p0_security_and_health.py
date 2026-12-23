@@ -173,11 +173,14 @@ def test_live_jobs_refresh_requires_admin_and_rate_limits():
         )
         admin_token = _login(client, "p0_refresh_admin@example.com", "AdminStrongPw!123", admin=True)
         headers = {"Authorization": f"Bearer {admin_token}"}
-        with patch("backend.app.routers.jobs.refresh_external_jobs", return_value={"saved_count": 0}):
+        with patch("backend.app.routers.market.enqueue_market_ingest_job") as enqueue:
+            enqueue.return_value.id = "queued"
             for _ in range(3):
-                assert client.post("/api/jobs/live/refresh", headers=headers).status_code == 200
-            r4 = client.post("/api/jobs/live/refresh", headers=headers)
-            assert r4.status_code == 429
+                response = client.post("/api/jobs/live/refresh", headers=headers)
+                assert response.status_code == 200
+                assert response.json()["job_id"] == "queued"
+            assert client.post("/api/jobs/live/refresh", headers=headers).status_code == 429
+            assert enqueue.call_count == 3
     finally:
         for e in ("p0_cand@example.com", "p0_refresh_admin@example.com"):
             u = db.query(User).filter(User.email == e).first()
