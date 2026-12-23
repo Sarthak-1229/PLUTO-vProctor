@@ -286,7 +286,7 @@ def test_daily_per_user_interview_cap_returns_429(monkeypatch):
         res = client.post(
             "/api/resume/upload",
             headers={"Authorization": f"Bearer {tok}"},
-            data={"job_id": job.id},
+            data={"job_id": "cybersecurity-analyst"},
             files={"file": ("cv.txt", b"Python developer with FastAPI SQL Docker experience. Education: BTech. Projects: API.", "text/plain")},
         )
         assert res.status_code == 429

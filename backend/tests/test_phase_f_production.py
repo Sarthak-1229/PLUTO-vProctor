@@ -105,7 +105,7 @@ def test_resume_upload_size_and_mime_validation():
     fake_corrupted_pdf = b"This is not a real PDF document at all."
     resp = client.post(
         "/api/resume/upload",
-        data={"job_id": job_id},
+        data={"job_id": "cybersecurity-analyst"},
         files={"file": ("resume.pdf", fake_corrupted_pdf, "application/pdf")},
     )
     assert resp.status_code == 400
@@ -114,7 +114,7 @@ def test_resume_upload_size_and_mime_validation():
     huge_payload = b"0" * (11 * 1024 * 1024)
     resp_huge = client.post(
         "/api/resume/upload",
-        data={"job_id": job_id},
+        data={"job_id": "cybersecurity-analyst"},
         files={"file": ("resume.pdf", huge_payload, "application/pdf")},
     )
     assert resp_huge.status_code in (413, 400)

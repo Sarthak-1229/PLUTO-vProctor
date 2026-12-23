@@ -10,8 +10,9 @@ from sqlalchemy.orm import Session
 from backend.app.config import settings
 from backend.app.core.errors import AppError
 from backend.app.db.database import get_db
-from backend.app.db.models import InterviewSession, Job, User
+from backend.app.db.models import InterviewSession, User
 from backend.app.services.authorization import get_user_when_auth_enabled
+from backend.app.services.interview_roles import resolve_interview_role
 from backend.app.services.resume_service import resume_service
 
 router = APIRouter(prefix="/api/resume", tags=["Resume"])
@@ -35,9 +36,7 @@ async def upload_or_screen_resume(
             detail="No resume file uploaded. Please upload a file via 'file' or 'resume' field.",
         )
 
-    job = db.query(Job).filter(Job.id == job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    family, job = resolve_interview_role(db, job_id)
 
     # Validate file type
     raw_name = Path(actual_file.filename or "resume.pdf").name
@@ -143,26 +142,15 @@ async def upload_or_screen_resume(
     }
     screening = resume_service.calculate_fit(parsed, job_dict)
 
-    # Enforce daily per-user interview cap (P4 abuse protection; 0 = unlimited)
-    if current_user is not None and int(getattr(settings, "MAX_INTERVIEWS_PER_USER_PER_DAY", 0)) > 0:
-        import datetime
-        cutoff = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(hours=24)
-        daily_cnt = (
-            db.query(InterviewSession)
-            .filter(InterviewSession.candidate_user_id == current_user.id, InterviewSession.created_at >= cutoff)
-            .count()
-        )
-        if daily_cnt >= int(settings.MAX_INTERVIEWS_PER_USER_PER_DAY):
-            raise AppError(
-                status_code=429,
-                code="daily_interview_limit_reached",
-                message=f"Daily interview limit reached ({settings.MAX_INTERVIEWS_PER_USER_PER_DAY} per 24 hours). Please try again tomorrow.",
-            )
+    # Enforce daily per-user interview cap (IST midnight reset; admin/super_admin/allowlist exempt)
+    from backend.app.services.interview_cap import enforce_daily_interview_cap
+    enforce_daily_interview_cap(db, current_user)
 
     # Create session record in database
     session_obj = InterviewSession(
         id=session_id,
         job_id=job.id,
+        role_family_id=family.id,
         candidate_user_id=current_user.id if current_user is not None else None,
         candidate_name=c_name,
         resume_filename=filename,
@@ -206,7 +194,8 @@ async def upload_or_screen_resume(
 
     return {
         "session_id": session_id,
-        "job_id": job.id,
+        "job_id": family.id,
+        "role_family_id": family.id,
         "job_title": job.title,
         "company": job.company,
         "candidate_name": c_name,

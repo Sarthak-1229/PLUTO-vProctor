@@ -48,6 +48,47 @@ class StartInterviewRequest(BaseModel):
     preset_name: Optional[str] = "strict"
 
 
+class StartForRoleRequest(BaseModel):
+    role_family_id: str = Field(..., min_length=1, max_length=64)
+    candidate_name: Optional[str] = Field(default=None, max_length=128)
+
+
+@router.post("/start-for-role", response_model=Dict[str, Any])
+def start_session_for_role(
+    req: StartForRoleRequest,
+    current_user: Optional[User] = Depends(get_user_when_auth_enabled),
+    db: Session = Depends(get_db),
+):
+    """Create a new interview session targeting a real role_family_id (rejects unsupported roles)."""
+    import uuid
+    from backend.app.services.interview_roles import resolve_interview_role
+    from backend.app.services.interview_cap import enforce_daily_interview_cap
+
+    fam, backing_job = resolve_interview_role(db, req.role_family_id)
+    enforce_daily_interview_cap(db, current_user)
+
+    session_id = f"sess_{uuid.uuid4().hex[:12]}"
+    sess = InterviewSession(
+        id=session_id,
+        job_id=backing_job.id,
+        role_family_id=fam.id,
+        candidate_user_id=current_user.id if current_user else None,
+        candidate_name=(req.candidate_name or (current_user.full_name if current_user else "Candidate")).strip() or "Candidate",
+        interview_status="CREATED",
+        screening_status="PENDING",
+    )
+    db.add(sess)
+    db.commit()
+    return {
+        "session_id": sess.id,
+        "role_family_id": fam.id,
+        "role_title": fam.display_name,
+        "question_domains": fam.question_domains_json or [],
+        "coverage_questions": fam.coverage_questions,
+        "status": sess.interview_status,
+    }
+
+
 @router.get("/config/gaze", response_model=Dict[str, Any])
 def get_gaze_config():
     """Return active presets and thresholds from gaze.json."""

@@ -183,7 +183,7 @@ def test_universal_recommendations_work_without_interview_for_resume_only_profil
     d_prof = rec_prof.json()
     assert d_prof["source_type"] == "profile"
     assert len(d_prof["recommendations"]) >= 3
-    assert any("Security" in r["title"] for r in d_prof["recommendations"][:3])
+    assert any(r["target_id"] == "cybersecurity-analyst" for r in d_prof["recommendations"][:3])
 
     # 3. Combined (manual profile + edited resume) merges both signals transparently
     client.post(

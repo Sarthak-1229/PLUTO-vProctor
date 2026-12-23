@@ -57,6 +57,8 @@ def _seed_reference_catalog() -> None:
                 db.bulk_save_objects(objects)
 
         db.commit()
+        from backend.app.services.market_service import sync_role_families_from_disk
+        sync_role_families_from_disk(db)
     finally:
         db.close()
 

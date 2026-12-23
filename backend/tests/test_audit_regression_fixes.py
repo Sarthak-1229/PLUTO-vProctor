@@ -66,7 +66,7 @@ def test_random_non_resume_files_rejected_on_screen_endpoint():
     for fname, payload, mime in cases:
         res = client.post(
             "/api/resume/screen",
-            data={"job_id": "job_fresher_data"},
+            data={"job_id": "cybersecurity-analyst"},
             files={"file": (fname, payload, mime)},
         )
         assert res.status_code == 400, f"Expected 400 for {fname}, got {res.status_code}: {res.text}"

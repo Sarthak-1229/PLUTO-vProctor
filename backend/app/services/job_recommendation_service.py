@@ -14,6 +14,7 @@ from backend.app.db.models import (
     JobRoleTemplate,
     Resume,
     ResumeProfile,
+    RoleFamily,
     User,
 )
 from backend.app.services.security_service import utcnow_naive
@@ -188,7 +189,6 @@ def _score_target(
 
 def compute_recommendations_for_user(db: Session, user: User, limit: int = 12) -> Dict[str, Any]:
     """Compute universal ranked job + role-template recommendations for any authenticated candidate."""
-    ensure_role_templates_seeded(db)
 
     profile = db.query(CandidateProfile).filter(CandidateProfile.user_id == user.id).first()
     latest_resume_pair = (
@@ -237,57 +237,29 @@ def compute_recommendations_for_user(db: Session, user: User, limit: int = 12) -
     )
 
     candidates: List[Dict[str, Any]] = []
-    for j in db.query(Job).all():
+    for family in db.query(RoleFamily).filter(RoleFamily.is_active.is_(True)).all():
         score, matched, missing, reason = _score_target(
-            title=j.title,
-            required_skills=list(j.required_skills or []),
-            preferred_skills=list(j.preferred_skills or []),
-            min_exp=float(j.min_experience_years or 0.0),
+            title=family.display_name,
+            required_skills=list(family.skills_required_json or []),
+            preferred_skills=list(family.skills_preferred_json or []),
+            min_exp=0.0,
             candidate_skills=combined_skills,
             candidate_exp=effective_exp,
             preferred_roles=preferred_roles,
         )
-        candidates.append(
-            {
-                "target_type": "job",
-                "target_id": j.id,
-                "interview_job_id": j.id,
-                "title": j.title,
-                "company": j.company,
-                "level": "mid" if (j.min_experience_years or 0) >= 2 else "entry",
-                "domain": ", ".join(j.question_domains or []) or "Engineering",
-                "match_score": score,
-                "matched_skills": matched,
-                "missing_skills": missing,
-                "why_recommended": reason,
-            }
-        )
-
-    for t in db.query(JobRoleTemplate).filter(JobRoleTemplate.is_active.is_(True)).all():
-        score, matched, missing, reason = _score_target(
-            title=t.title,
-            required_skills=list(t.required_skills_json or []),
-            preferred_skills=list(t.preferred_skills_json or []),
-            min_exp=float(t.min_experience_years or 0.0),
-            candidate_skills=combined_skills,
-            candidate_exp=effective_exp,
-            preferred_roles=preferred_roles,
-        )
-        candidates.append(
-            {
-                "target_type": "role_template",
-                "target_id": t.id,
-                "interview_job_id": t.mapped_job_id,
-                "title": t.title,
-                "company": "Role Template",
-                "level": t.level,
-                "domain": t.domain,
-                "match_score": score,
-                "matched_skills": matched,
-                "missing_skills": missing,
-                "why_recommended": reason,
-            }
-        )
+        candidates.append({
+            "target_type": "job",
+            "target_id": family.id,
+            "interview_job_id": family.id if family.interview_supported else None,
+            "title": family.display_name,
+            "company": "Market Role Family",
+            "level": " / ".join(family.seniority_levels_json or []),
+            "domain": ", ".join(family.question_domains_json or []),
+            "match_score": score,
+            "matched_skills": matched,
+            "missing_skills": missing,
+            "why_recommended": reason,
+        })
 
     candidates.sort(key=lambda item: (-item["match_score"], 0 if item["target_type"] == "job" else 1, item["title"]))
     top = candidates[:limit]

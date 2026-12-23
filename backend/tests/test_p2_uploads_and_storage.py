@@ -137,7 +137,7 @@ def test_upload_wrong_magic_bytes_rejected_for_recording_and_resume():
         job = db.query(Job).first()
         r_res = client.post(
             "/api/resume/upload",
-            data={"job_id": job.id},
+            data={"job_id": "cybersecurity-analyst"},
             files={"file": ("fake.pdf", b"NOT_A_PDF_HEADER", "application/pdf")},
         )
         assert r_res.status_code == 400

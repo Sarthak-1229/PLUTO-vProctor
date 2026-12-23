@@ -83,7 +83,7 @@ def test_start_interview_endpoint():
     with open(pdf_path, "rb") as f:
         upload_res = client.post(
             "/api/resume/upload",
-            data={"job_id": "job_sec_analyst"},
+            data={"job_id": "cybersecurity-analyst"},
             files={"file": (pdf_path.name, f, "application/pdf")},
         )
     assert upload_res.status_code == 200
