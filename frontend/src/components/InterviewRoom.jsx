@@ -40,6 +40,7 @@ export function InterviewRoom({
   const [liveAlert, setLiveAlert] = useState(null)
   const [isLookingAway, setIsLookingAway] = useState(false)
   const [followUpQuestion, setFollowUpQuestion] = useState(null)
+  const followUpOrder = useRef(null)
   const [followUpCount, setFollowUpCount] = useState(0)
   const [closingNotes, setClosingNotes] = useState('')
   const [rating, setRating] = useState(5)
@@ -275,6 +276,7 @@ export function InterviewRoom({
     setQuestionSeconds(0)
     questionStartTimeRef.current = overallSecondsRef.current
     setFollowUpQuestion(null)
+    followUpOrder.current = null
 
     // Speak question text
     speakText(q.question, () => {
@@ -384,7 +386,19 @@ export function InterviewRoom({
           }),
         })
         const data = await res.json()
-        if (data && data.is_follow_up && data.follow_up_question) {
+        if (data?.is_follow_up && data.follow_up_question && Number.isInteger(data.order_index)) {
+          await onNextQuestion({
+            qIndex: currentQuestionIndex, transcript: transcriptText,
+            startTime: qStartTime, endTime: qEndTime,
+            ttsWindows: ttsWindowsRef.current, awaitingFollowUp: true,
+          })
+          followUpOrder.current = data.order_index
+          ttsWindowsRef.current = []
+          setCandidateTranscript('')
+          finalTranscriptRef.current = ''
+          manualEditActiveRef.current = false
+          setQuestionSeconds(0)
+          questionStartTimeRef.current = overallSecondsRef.current
           setFollowUpQuestion(data.follow_up_question)
           setFollowUpCount((c) => c + 1)
           setSubState('FOLLOW_UP')
@@ -403,6 +417,7 @@ export function InterviewRoom({
     setSubState('THINKING')
     await onNextQuestion({
       qIndex: currentQuestionIndex,
+      followUpOrder: followUpOrder.current,
       transcript: transcriptText,
       startTime: qStartTime,
       endTime: qEndTime,

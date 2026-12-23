@@ -11,6 +11,7 @@ import {
 } from './utils/authClient'
 import { uploadRecordingChunked } from './utils/chunkedUpload'
 import { classifyAnalysisStatus, nextPollDelayMs, POLL_MAX_CONSECUTIVE_ERRORS } from './utils/processingState'
+import { answerPosition } from './utils/interviewFSM'
 import { extractApiErrorMessage } from './utils/apiError'
 import { Navbar } from './components/Navbar'
 import { BrowserSupportBanner } from './components/BrowserSupportBanner'
@@ -460,10 +461,11 @@ function MainApp() {
   }
 
   // Answer submit from InterviewRoom
-  const handleNextQuestion = async ({ qIndex, transcript, startTime, endTime, ttsWindows }) => {
+  const handleNextQuestion = async ({ qIndex, transcript, startTime, endTime, ttsWindows, followUpOrder, awaitingFollowUp }) => {
+    const { order, next } = answerPosition(qIndex, followUpOrder, awaitingFollowUp)
     if (!sessionId) return
     try {
-      await authFetch(`/api/interview/${sessionId}/question/${qIndex}/answer`, {
+      await authFetch(`/api/interview/${sessionId}/question/${order}/answer`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -477,8 +479,8 @@ function MainApp() {
       console.warn(`Failed to submit answer for question ${qIndex}:`, e)
     }
 
-    if (qIndex + 1 < questions.length) {
-      setCurrentQuestionIndex(qIndex + 1)
+    if (next !== null && next < questions.length) {
+      setCurrentQuestionIndex(next)
     }
   }
 
