@@ -17,7 +17,7 @@ import {
   SkipForward,
   FileText,
 } from 'lucide-react'
-import { authFetch, getAccessToken } from '../utils/authClient'
+import { authFetch, ensureAccessToken } from '../utils/authClient'
 import { uploadRecordingChunked } from '../utils/chunkedUpload'
 
 export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate }) {
@@ -41,6 +41,10 @@ export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate
   const pcRef = useRef(null)
   const wsRef = useRef(null)
   const heartbeatTimerRef = useRef(null)
+  const lastPongRef = useRef(Date.now())
+  const reconnectTimerRef = useRef(null)
+  const reconnectAttemptsRef = useRef(0)
+  const unmountedRef = useRef(false)
   const pendingCandidatesRef = useRef([])
   const mediaRecorderRef = useRef(null)
   const recordedChunksRef = useRef([])
@@ -226,6 +230,8 @@ export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate
 
     return () => {
       active = false
+      unmountedRef.current = true
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
       if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current)
       if (wsRef.current) wsRef.current.close()
       if (pcRef.current) pcRef.current.close()
@@ -239,9 +245,15 @@ export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate
     }
   }, [hasSnapshot, roomId])
 
-  // 4. WebSocket Signaling Setup
-  const setupWebSocket = (pc) => {
-    const token = getAccessToken()
+  // 4. WebSocket Signaling Setup with heartbeat, exponential backoff reconnect & snapshot resync (FE-2)
+  const setupWebSocket = async (pc) => {
+    if (unmountedRef.current) return
+    const token = await ensureAccessToken()
+    if (!token) {
+      setConnectionMessage('Session expired — please sign in again')
+      setError('Authentication token unavailable. Please refresh or log in again.')
+      return
+    }
     const apiBase = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '')
     let wsBase
     if (apiBase) {
@@ -250,19 +262,36 @@ export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
       wsBase = `${protocol}//${window.location.host}`
     }
-    const wsUrl = `${wsBase}/api/rooms/${roomId}/ws?token=${token}`
+    const wsUrl = `${wsBase}/api/rooms/${roomId}/ws?token=${encodeURIComponent(token)}`
 
     const ws = new WebSocket(wsUrl)
     wsRef.current = ws
 
     ws.onopen = async () => {
+      const wasReconnect = reconnectAttemptsRef.current > 0
+      reconnectAttemptsRef.current = 0
+      lastPongRef.current = Date.now()
       setWsConnected(true)
-      setConnectionMessage('Signaling server connected')
+      setConnectionMessage(wasReconnect ? 'Signaling reconnected & resynced' : 'Signaling server connected')
+
+      // Resync authoritative server snapshot after reconnect so missed transitions aren't lost
+      if (wasReconnect) {
+        try {
+          const snapRes = await authFetch(`/api/rooms/${roomId}/snapshot`)
+          if (snapRes.ok) {
+            const freshSnap = await snapRes.json()
+            setSnapshot(freshSnap)
+            if (freshSnap.current_question?.time_limit_seconds) {
+              setTimeLeft(freshSnap.current_question.time_limit_seconds)
+            }
+          }
+        } catch {}
+      }
 
       // If host, initiate WebRTC offer
       if (isHost && pc) {
         try {
-          const offer = await pc.createOffer()
+          const offer = await pc.createOffer(wasReconnect ? { iceRestart: true } : undefined)
           await pc.setLocalDescription(offer)
           ws.send(
             JSON.stringify({
@@ -276,9 +305,15 @@ export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate
         }
       }
 
-      // Heartbeat ping
+      // Heartbeat ping + stale pong check
+      if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current)
       heartbeatTimerRef.current = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
+          if (Date.now() - lastPongRef.current > 35000) {
+            console.warn('WS heartbeat timeout — forcing reconnect')
+            ws.close()
+            return
+          }
           ws.send(JSON.stringify({ type: 'ping' }))
         }
       }, 15000)
@@ -289,6 +324,10 @@ export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate
         const msg = JSON.parse(event.data)
         const type = msg.type
 
+        if (type === 'pong') {
+          lastPongRef.current = Date.now()
+          return
+        }
         if (type === 'room.snapshot') {
           if (msg.snapshot) setSnapshot(msg.snapshot)
           if (msg.occupants) setOccupants(msg.occupants)
@@ -374,8 +413,24 @@ export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate
     }
 
     ws.onclose = () => {
+      if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current)
       setWsConnected(false)
-      setConnectionMessage('Signaling disconnected')
+      if (unmountedRef.current || snapshotRef.current?.status === 'COMPLETED') {
+        setConnectionMessage('Signaling disconnected')
+        return
+      }
+      const attempt = reconnectAttemptsRef.current
+      if (attempt >= 8) {
+        setConnectionMessage('Connection lost — please refresh to rejoin')
+        setError('Unable to reconnect to the signaling server after multiple attempts.')
+        return
+      }
+      const delayMs = Math.min(15000, 1000 * (2 ** attempt))
+      reconnectAttemptsRef.current = attempt + 1
+      setConnectionMessage(`Reconnecting in ${Math.round(delayMs / 1000)}s (attempt ${attempt + 1}/8)...`)
+      reconnectTimerRef.current = setTimeout(() => {
+        setupWebSocket(pc)
+      }, delayMs)
     }
   }
 

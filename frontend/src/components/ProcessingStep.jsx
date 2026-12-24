@@ -4,7 +4,9 @@ import { RefreshCw, AlertTriangle, Clock } from 'lucide-react'
 export function ProcessingStep({ processingStatus, sessionId, onRetryAnalysis }) {
   const viewState = processingStatus?.viewState || 'running'
   const isFailed = viewState === 'failed' || viewState === 'stale'
+  const isWaitingCap = viewState === 'waiting_for_capacity'
   const isDelayed = viewState === 'delayed'
+  const isPausedQueue = isDelayed || isWaitingCap
   const videoPct = processingStatus?.video_pct || 0
   const audioPct = processingStatus?.audio_pct || 0
 
@@ -12,12 +14,12 @@ export function ProcessingStep({ processingStatus, sessionId, onRetryAnalysis })
     <div className="max-w-md mx-auto text-center py-16 space-y-6">
       <div
         className={`w-20 h-20 border-[3px] border-black rounded-2xl text-black mx-auto flex items-center justify-center shadow-[5px_5px_0px_0px_#000] rotate-3 ${
-          isFailed ? 'bg-[#FECDD3]' : isDelayed ? 'bg-[#FEF08A]' : 'bg-[#FFE600]'
+          isFailed ? 'bg-[#FECDD3]' : isPausedQueue ? 'bg-[#FEF08A]' : 'bg-[#FFE600]'
         }`}
       >
         {isFailed ? (
           <AlertTriangle className="w-10 h-10 stroke-[2.5]" />
-        ) : isDelayed ? (
+        ) : isPausedQueue ? (
           <Clock className="w-10 h-10 stroke-[2.5]" />
         ) : (
           <RefreshCw className="w-10 h-10 animate-spin stroke-[2.5]" />
@@ -28,12 +30,16 @@ export function ProcessingStep({ processingStatus, sessionId, onRetryAnalysis })
         <h2 className="text-3xl font-black text-black uppercase tracking-tight">
           {isFailed
             ? 'Analysis Needs Retry'
+            : isWaitingCap
+            ? 'Waiting for Scoring Capacity'
             : isDelayed
             ? 'Queued for Processing'
             : 'Analyzing Interview Performance'}
         </h2>
         <p className="text-xs sm:text-sm font-bold text-slate-600 mt-2">
-          {isDelayed
+          {isWaitingCap
+            ? 'waiting for scoring capacity'
+            : isDelayed
             ? 'queued, waiting for the processing service'
             : processingStatus?.stage || 'Running deep multimodal analysis pipelines...'}
         </p>

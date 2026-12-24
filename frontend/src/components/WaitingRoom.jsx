@@ -18,15 +18,28 @@ export function WaitingRoom({ roomSnapshot, onAdmitted, onLeave }) {
     const roomId = roomSnapshot?.id || roomSnapshot?.room_id
     if (!roomId) return undefined
 
+    let failCount = 0
     const interval = setInterval(async () => {
       try {
         const res = await authFetch(`/api/rooms/${roomId}/snapshot`)
         if (res.ok && active) {
+          failCount = 0
           const fresh = await res.json()
           setCurrentSnapshot(fresh)
+          setError((prev) => (prev.startsWith('Connection issue') ? '' : prev))
+        } else if (active && !res.ok) {
+          failCount += 1
+          if (failCount >= 3) {
+            setError(`Connection issue checking room status (HTTP ${res.status}). Retrying automatically...`)
+          }
         }
       } catch {
-        // silent retry
+        if (active) {
+          failCount += 1
+          if (failCount >= 3) {
+            setError('Connection issue checking room status. Please verify your internet connection.')
+          }
+        }
       }
     }, 2000)
 
