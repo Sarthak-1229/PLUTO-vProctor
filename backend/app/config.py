@@ -77,6 +77,8 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
     REDIS_URL: str = ""
     RETENTION_DAYS: int = 30
+    SENTRY_DSN: str = ""  # Optional; never commit a real DSN
+    METRICS_TOKEN: str = ""  # Optional bearer token for /metrics scraping (admin JWT also accepted)
 
     # Upload Caps, Streaming & Retention (P2 — measured from real recordings: ~10.8-11.5 MB/min standard; 1.2 Mbps cap => ~95 MB/10 min)
     MAX_VIDEO_UPLOAD_BYTES: int = 200 * 1024 * 1024       # 200 MB hard cap

@@ -1,0 +1,70 @@
+# PLUTO vProctor — Go-Live Checklist & Deploy Runbook
+
+> Generated on branch `upgrade` (HEAD migration: `0012_market_perf_indexes`). Do **not** deploy to production until every blocker in §1 is cleared.
+
+## 1. Pre-Deploy Blockers (Owner Must Confirm)
+- [ ] Exposed old bootstrap admin password rotated in Catalyst, admin login reset, sessions revoked.
+- [ ] Live PostgreSQL 16 validation passed (`TEST_POSTGRES_URL` pytest checks + `alembic upgrade head` + `alembic check`).
+- [ ] `Dockerfile.worker` built & measured (image size, RAM, CPU, 10-min interview time).
+- [ ] Speech benchmark (`storage/benchmarks/benchmark_ref.webm` + `.txt`) completed & ASR default confirmed.
+- [ ] Deepgram live 30s smoke test verified (`scripts/smoke_deepgram_live.py`).
+- [ ] Zoho QuickML credit balance & RPM/billing confirmed (if switching `LLM_PROVIDER_ORDER=quickml,groq`).
+- [ ] TURN server credentials provisioned (`TURN_SERVER_URLS`, `TURN_SHARED_SECRET`).
+- [ ] Adzuna written permission received before setting `ADZUNA_PUBLISHING_ENABLED=true`.
+- [ ] Real-LLM scoring calibration spot-check (batched vs per-answer) completed with a real API key.
+- [ ] Staging deploy + k6 load tests (`loadtest/*.js`) executed against staging + PostgreSQL.
+
+## 2. Deploy Order
+1. **Provision database & secrets** (PostgreSQL 16, Catalyst AppSail env vars, Worker env vars).
+2. **Run database migrations:**
+   ```bash
+   alembic upgrade head
+   alembic check
+   ```
+   Confirm revision is `0012_market_perf_indexes`.
+3. **Deploy AppSail web service** (Python 3.10, `PROCESSING_MODE=worker`). Verify:
+   - `python3.10 -c "import sys, backend.app.main; assert not [m for m in ('av','cv2','mediapipe','faster_whisper') if m in sys.modules]"`
+   - `GET /api/health` → `200 ok`
+   - `GET /api/ready` → `200` (DB & storage healthy)
+   - `GET /api/auth/config` → `auth_token_storage: "memory"`
+4. **Deploy Worker service** (`Dockerfile.worker`, Python 3.12) pointing to the same `DATABASE_URL`, `WORKER_API_BASE_URL`, and `WORKER_API_TOKEN_SECRET`.
+5. **Confirm heartbeat:** `GET /api/admin/health/detail` shows `worker_alive: true`, `worker_alert: null`, `llm_quota`, `deepgram_budget`, `shared_metrics`.
+6. **Verify `/metrics`** with `Authorization: Bearer $METRICS_TOKEN`.
+7. **Smoke test:** candidate login (verify zero `pluto_access_token` in `localStorage`), fake-mic/cam interview, upload, worker processing, report badge (`scoring_mode`, `asr_provider`), logout across two tabs.
+
+## 3. Environment Variables Reference
+
+| Variable | Tier | Purpose |
+|---|---|---|
+| `ENVIRONMENT` | Both | `staging` or `production` (enables fail-fast safety checks) |
+| `DATABASE_URL` | Both | PostgreSQL 16 connection URL (`postgresql+psycopg://...`) |
+| `SECRET_KEY` | Web | User JWT signing secret (≥32 chars, random; **never equal to** `WORKER_API_TOKEN_SECRET`) |
+| `AUTH_ENABLED` | Web | `true` in staging/production |
+| `AUTH_TOKEN_STORAGE` | Web | `memory` (default) or `local` (instant rollback flag) |
+| `COOKIE_SECURE` | Web | `true` in staging/production |
+| `CORS_ORIGINS` | Web | Allowed HTTPS origins |
+| `PROCESSING_MODE` | Both | `worker` in staging/production (prevents heavy ML imports on AppSail) |
+| `WORKER_API_BASE_URL` | Worker | Public HTTPS origin of AppSail for resumable media downloads |
+| `WORKER_API_TOKEN_SECRET` | Both | Dedicated HMAC secret for worker-only endpoints |
+| `WORKER_API_TOKEN_SECRET_PREVIOUS` | Web | Optional previous secret for zero-downtime key rotation |
+| `WORKER_CONCURRENCY` | Worker | Parallel jobs per worker container (default `1`) |
+| `LLM_PROVIDER_ORDER` | Both | `groq` (default) or `quickml,groq` once QuickML confirmed |
+| `LLM_ENDPOINT` / `LLM_API_KEY` / `LLM_MODEL` | Both | Primary cloud LLM (`qwen/qwen3.8-27b` on Groq free tier) |
+| `LLM_BATCHED_MODE` | Both | `true` (Option B: 1 LLM call per interview) |
+| `LLM_LIVE_FOLLOWUP_ENABLED` | Both | `false` (deterministic dataset follow-ups) |
+| `LLM_QUOTA_MAX_DEFERRALS` / `LLM_QUOTA_MAX_DEFERRAL_SECONDS` | Worker | Deferral ceiling (`60` / `7200`s) before Layer-3 fallback |
+| `DEEPGRAM_API_KEY` / `DEEPGRAM_MODEL` / `DEEPGRAM_BUDGET_USD` | Worker | Deepgram primary ASR (`$200` credit guard) |
+| `ASR_PROVIDER_ORDER` | Worker | `deepgram,faster_whisper` |
+| `WHISPER_MODEL_SIZE` | Worker | `base.en` (default until benchmark approves change) |
+| `TURN_SERVER_URLS` / `TURN_SHARED_SECRET` / `TURN_CREDENTIAL_TTL_SECONDS` | Web | Ephemeral RFC coturn REST API HMAC credentials |
+| `ADZUNA_PUBLISHING_ENABLED` | Both | **`false`** until Adzuna written permission received |
+| `ADZUNA_APP_ID` / `ADZUNA_APP_KEY` / `ADZUNA_DAILY_CALL_BUDGET` / `ADZUNA_MAX_QUERIES_PER_RUN` | Worker | Official Adzuna India API (quota-guarded) |
+| `METRICS_TOKEN` | Web | Bearer token for Prometheus `/metrics` scraper |
+| `SENTRY_DSN` | Both | Optional Sentry DSN (empty = disabled) |
+| `MAX_INTERVIEWS_PER_USER_PER_DAY` / `DAILY_INTERVIEW_CAP_ALLOWLIST` | Web | Daily cap (IST midnight reset) & exempt accounts |
+
+## 4. Rollback Steps
+- **Token storage regression:** set `AUTH_TOKEN_STORAGE=local` on AppSail (no code deploy needed).
+- **Worker issue:** roll back worker container image; queued jobs remain safely persisted in `processing_jobs` and candidates see `"queued, waiting for the processing service"`.
+- **LLM quota outage:** jobs defer up to 2h with `"waiting for scoring capacity"`, then automatically fall back to Layer-3 (`scoring_mode="fallback"`).
+- **Schema rollback:** `alembic downgrade 0011_llm_usage_and_metrics` (pure DDL index drop for `0012`).

@@ -120,6 +120,8 @@ def increment_shared_metric(
         return None
     step = int(delta)
     now = _utcnow_naive()
+    dialect = (db.bind.dialect.name if db.bind is not None else "sqlite").lower()
+    now_param: Any = now.isoformat(sep=" ") if dialect == "sqlite" else now
     try:
         db.execute(
             text(
@@ -131,7 +133,7 @@ def increment_shared_metric(
                     updated_at = :now
                 """
             ),
-            {"k": key, "d": step, "now": now},
+            {"k": key, "d": step, "now": now_param},
         )
         if commit:
             db.commit()
