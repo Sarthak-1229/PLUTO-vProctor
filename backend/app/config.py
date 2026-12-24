@@ -292,6 +292,8 @@ class Settings(BaseSettings):
     ADZUNA_APP_KEY: str = ""
     ADZUNA_BASE_URL: str = "https://api.adzuna.com/v1/api"
     ADZUNA_COUNTRY: str = "in"
+    ADZUNA_DAILY_CALL_BUDGET: int = Field(default=250, ge=1, le=50000)
+    ADZUNA_MAX_QUERIES_PER_RUN: int = Field(default=18, ge=1, le=100)
     JOOBLE_KEY: str = ""
     MARKET_INGEST_ENABLED: bool = True
     MARKET_INGEST_INTERVAL_HOURS: int = Field(default=6, ge=1, le=168)

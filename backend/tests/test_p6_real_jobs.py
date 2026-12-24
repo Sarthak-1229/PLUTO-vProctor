@@ -76,10 +76,40 @@ class _FakeJobSource(JobSource):
 
 
 def test_adzuna_requires_authorization_for_derived_statistics(monkeypatch):
+    assert settings.ADZUNA_PUBLISHING_ENABLED is False
     for field in ("ADZUNA_APP_ID", "ADZUNA_APP_KEY"):
         monkeypatch.setattr(settings, field, "fixture")
     monkeypatch.setattr(settings, "ADZUNA_PUBLISHING_ENABLED", False)
-    assert not AdzunaIndiaSource().is_enabled()
+    src = AdzunaIndiaSource()
+    assert not src.is_enabled()
+    pol = src.source_attribution_policy()
+    assert pol["url"] == "https://www.adzuna.in"
+    assert pol["min_logo_width_px"] == 116 and pol["min_logo_height_px"] == 23
+
+
+def test_adzuna_quota_budget_and_market_unavailable_flag(market_db, monkeypatch):
+    sync_role_families_from_disk(market_db, mark_legacy_jobs=False)
+    monkeypatch.setattr(settings, "ADZUNA_PUBLISHING_ENABLED", False)
+    payload = get_market_roles(market_db)
+    assert payload["market_data_available"] is False
+    assert payload["adzuna_publishing_enabled"] is False
+
+    # Quota guard skips Adzuna cleanly when today's call budget would be exceeded
+    monkeypatch.setattr(settings, "ADZUNA_PUBLISHING_ENABLED", True)
+    monkeypatch.setattr(settings, "ADZUNA_APP_ID", "id_fixture")
+    monkeypatch.setattr(settings, "ADZUNA_APP_KEY", "key_fixture")
+    monkeypatch.setattr(settings, "ADZUNA_MAX_QUERIES_PER_RUN", 10)
+    monkeypatch.setattr(settings, "ADZUNA_DAILY_CALL_BUDGET", 10)
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    market_db.add(IngestionRun(id="ing_prev_az", source="adzuna", started_at=now, finished_at=now, status="SUCCESS"))
+    market_db.commit()
+
+    res = ingest_market_jobs(
+        market_db,
+        sources=[AdzunaIndiaSource()],
+        queries=[{"what": "python", "where": "India"}],
+    )
+    assert res["sources"][0]["status"] == "SKIPPED_QUOTA"
 
 
 @pytest.mark.parametrize("source_type", [AdzunaIndiaSource, JoobleIndiaSource])

@@ -38,7 +38,7 @@ export function RoleSelectStep({
   const [searchQuery, setSearchQuery] = useState('')
   const [cityFilter, setCityFilter] = useState('')
   const [levelFilter, setLevelFilter] = useState('')
-  const [marketMeta, setMarketMeta] = useState({ data_as_of: null, sources: [], is_stale: false, loaded: false })
+  const [marketMeta, setMarketMeta] = useState({ data_as_of: null, sources: [], sources_enabled: false, market_data_available: false, is_stale: false, loaded: false })
   const [marketRoles, setMarketRoles] = useState([])
   const [detailRoleId, setDetailRoleId] = useState(null)
   const [isDragging, setIsDragging] = useState(false)
@@ -71,6 +71,8 @@ export function RoleSelectStep({
         setMarketMeta({
           data_as_of: data.data_as_of || null,
           sources: Array.isArray(data.sources) ? data.sources : [],
+          sources_enabled: Boolean(data.sources_enabled),
+          market_data_available: Boolean(data.market_data_available),
           is_stale: Boolean(data.is_stale),
           loaded: true,
         })
@@ -137,12 +139,18 @@ export function RoleSelectStep({
         </p>
       </div>
 
-      {/* Freshness / Stale Notice */}
-      {marketMeta.loaded && (marketMeta.is_stale || !marketMeta.data_as_of) && (
-        <div className="p-3 bg-[#FEF9C3] border-2 border-black rounded-xl text-xs font-bold flex items-center gap-2 shadow-[2px_2px_0px_0px_#000]">
+      {/* Freshness / Unavailable / Stale Notice */}
+      {marketMeta.loaded && (!marketMeta.market_data_available || marketMeta.is_stale || !marketMeta.data_as_of) && (
+        <div
+          role="status"
+          data-testid="market-unavailable-banner"
+          className="p-3 bg-[#FEF9C3] border-2 border-black rounded-xl text-xs font-bold flex items-center gap-2 shadow-[2px_2px_0px_0px_#000]"
+        >
           <Clock className="w-4 h-4 shrink-0" />
           <span>
-            {marketMeta.data_as_of
+            {!marketMeta.market_data_available
+              ? 'Market data unavailable — live job sources are currently disabled or have not run yet. Showing verified role families and dataset coverage.'
+              : marketMeta.data_as_of
               ? `Market data last updated ${new Date(marketMeta.data_as_of).toLocaleString()} (stale).`
               : 'Live market ingestion has not run yet — showing verified role families and dataset coverage.'}
           </span>
@@ -225,7 +233,9 @@ export function RoleSelectStep({
                           {isSelected && <CheckCircle2 className="w-4 h-4 text-black stroke-[3]" />}
                         </h3>
                         <p className="text-[11px] font-bold text-slate-600 mt-0.5">
-                          {formatOpenPostingsLabel(job.open_postings, cityFilter || 'India / Global')}
+                          {marketMeta.market_data_available
+                            ? formatOpenPostingsLabel(job.open_postings, cityFilter || 'India / Global')
+                            : 'Market data unavailable'}
                           {typeof job.coverage_questions === 'number' && (
                             <> • {job.coverage_questions} dataset Qs</>
                           )}
