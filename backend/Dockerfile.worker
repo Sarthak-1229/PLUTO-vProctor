@@ -6,11 +6,9 @@ ARG WHISPER_MODEL_SIZE=base.en
 ARG FACE_LANDMARKER_URL=https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg \
     libgl1 \
     libglib2.0-0 \
     curl \
-    build-essential \
     && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd -g 1000 pluto && \
