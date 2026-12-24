@@ -324,10 +324,11 @@ def test_delayed_status_heartbeat_and_admin_health_metrics(monkeypatch):
         db.close()
 
 
-def test_worker_mode_app_import_does_not_load_heavy_ml_libs():
-    """Amendment 5: importing FastAPI app with PROCESSING_MODE=worker must NOT import av/cv2/mediapipe/faster_whisper."""
+@pytest.mark.parametrize("processing_mode", ["worker", "inline"])
+def test_worker_mode_app_import_does_not_load_heavy_ml_libs(processing_mode):
+    """AppSail import-safety check: importing backend.app.main must NOT import av/cv2/mediapipe/faster_whisper."""
     env = os.environ.copy()
-    env["PROCESSING_MODE"] = "worker"
+    env["PROCESSING_MODE"] = processing_mode
     env["ENVIRONMENT"] = "test"
     code = (
         "import sys; "

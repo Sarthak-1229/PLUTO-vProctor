@@ -332,7 +332,7 @@ The inherited work included a candidate model and experiment notes. The figures 
 | Confirm Zoho QuickML credit balance & RPM/billing | **Pending owner** | Keep `LLM_PROVIDER_ORDER=groq` until confirmed in Catalyst Console. |
 | Approve `answer_relevance_model.candidate.joblib` promotion | **Pending owner** | Legacy model stays active (BM25 slot `0.0`) until approved. |
 | Adzuna written permission + API keys | **Pending owner** | Keep `ADZUNA_PUBLISHING_ENABLED=false` until Adzuna confirms public counts/trends rights in writing. |
-| Real recording path for Whisper benchmark + Deepgram 30s test | **Pending owner (Step 4)** | Confirm which recording to benchmark (`base.en` vs `small.en` vs `distil-large-v3`). |
+| Real recording path for Whisper benchmark + Deepgram 30s test | **Pending owner (Step 4)** | `storage/benchmarks/` is missing. Place `benchmark_ref.webm` (or `.wav`) and `benchmark_ref.txt` there so Whisper (`base.en` vs `small.en` vs `distil-large-v3`) and the ≤30s Deepgram smoke test can run. |
 
 ---
 
@@ -353,7 +353,36 @@ The inherited work included a candidate model and experiment notes. The figures 
   - `backend/app/services/llm_budget.py`: atomic `ON CONFLICT DO UPDATE` shared counters (survive restarts across web + worker) + org-wide IST-day RPM/RPD/TPM/TPD quota enforcement (fail-closed) + configurable `LLM_PROVIDER_ORDER` (default `"groq"`).
   - `backend/app/services/answer_eval_service.py`: `evaluate_interview_batched(...)` + `sanitize_candidate_text(...)` (strips delimiter/tag spoofing, wraps untrusted transcripts in `<CANDIDATE_ANSWER>` blocks, forbids obeying embedded instructions, Pydantic `ge=0, le=10` clamping, **60% algorithmic + 40% LLM blend**, off-topic gate `< 0.25` blocks LLM boosts even under injection).
   - `backend/app/services/analysis_service.py` & `report_service.py`: single batched rubric + summary call inside worker, zero extra LLM call on report generation.
-  - `backend/app/services/interview_service.py`: `LLM_LIVE_FOLLOWUP_ENABLED=false` default → deterministic unused spoken dataset question (`0` live LLM calls, zero stall).
+  - `backend/app/services/interview_service.py`: Live follow-ups are now deterministic by default (`LLM_LIVE_FOLLOWUP_ENABLED=false`) to eliminate live LLM stalls and save free-tier RPM/RPD budget by drawing unused spoken dataset questions.
   - `backend/app/routers/admin.py`: `/api/admin/health/detail` exposes `llm_quota`, `llm_quota_alerts`, and `shared_metrics`.
 - **Tool installs completed:** `gitleaks 8.30.1` (winget), `GitHub CLI 2.108.0` (winget), `@playwright/test` (frontend devDependency + Chromium). PostgreSQL CLI intentionally NOT installed per owner instruction.
+
+---
+
+## 16. Step 3 Gap-Closers & Step 4 (Partial — Awaiting Benchmark Recording)
+
+- **Gap #1 — Batched vs Per-Answer Scoring Comparison (Mocked LLM; `REAL_LLM_CONFIGURED=False`):**
+  - Source: `29` non-empty technical answers across `5` stored sessions in `backend/app/pluto.db` (the other `7` of `36` were warmup intros). Fixture recordings (`fixture_synth_001.labels.json`) are synthetic tones without spoken answers.
+  - **20 / 29 answers:** exact `0.0` difference.
+  - **9 / 29 answers:** `-0.5` to `-0.8` points lower under batched scoring; all 9 had `embedding_similarity < 0.25` (`0.034` to `0.231`). Cause: old `evaluate_answer` still called the LLM on off-topic answers (receiving a small mock clarity floor), whereas `evaluate_interview_batched` enforces the off-topic gate (`< 0.25`) and skips the LLM (blocking prompt-injection boosts).
+  - **Final session scores & grades:** `0.0` difference across all 5 sessions (`sess_305e6f6`: `12.0 D`, `sess_590c1ae`: `12.0 D`, `sess_6685074`: `61.4 C`, `sess_8e09181`: `12.0 D`, `sess_943976e`: `12.0 D`).
+  - **Ordering test (`Reference > Partial > Vague > Off-topic >= Empty`):** Old `[97.8, 63.2, 0.1, 0.0, 0.0]` (**PASS**); New `[97.8, 63.2, 0.1, 0.0, 0.0]` (**PASS**). Note: live real-LLM calibration across batched answers should be spot-checked once provider keys are configured.
+- **Gap #2 — Rate-Limit Deferral vs Daily Exhaustion:**
+  - `backend/app/services/llm_budget.py`: added `LLMQuotaTransientError` and `compute_quota_retry_delay_seconds(...)`.
+  - `llm_client.generate_json(...)` (`defer_on_rate_limit=True` in worker jobs) now raises `LLMQuotaTransientError` on per-minute `rpm_limit` / `tpm_limit` (recording `status="quota_deferred"` and incrementing `llm_quota_deferred_total`) instead of dropping straight to Layer-3 fallback.
+  - `analysis_service.run_analysis(...)` rolls back without marking the session `FAILED`; `worker.py` calls `defer_job_for_quota(...)` in `durable_job_queue.py` to move the job to `RETRYING` with `run_after` delayed until the 60s window clears and without burning crash `attempts`.
+  - Daily exhaustion (`rpd_exhausted` / `tpd_exhausted`) still falls back immediately to deterministic Layer-3 scoring (`status="quota_blocked"`, `llm_quota_blocked_total`, truthful `scoring_mode="fallback"`).
+  - Verified by new tests covering 8,000 TPM durable-queue deferral & post-window completion, RPM deferral, and daily RPD/TPD fallback.
+- **Gap #3 — Deterministic Follow-Up Note:** recorded in §15 above (`LLM_LIVE_FOLLOWUP_ENABLED=false`).
+- **Gap #4 — `npm audit` (read-only, no auto-fix):** `1` critical advisory: `vite` `8.3.0 - 8.3.6` (`GHSA-p4f5-76q4-ffq7` — network-exposed dev server RCE). `vite` is strictly in `devDependencies` (dev-only, not bundled in `dist/`).
+- **Gap #5 — Safe Test Speedups:**
+  - `backend/tests/conftest.py`: defaults `TOKENIZERS_PARALLELISM=false` and `HF_HUB_OFFLINE=1` when `~/.cache/huggingface/hub` exists.
+  - `test_zoho_adapters.py` (`test_quickml_invalid_response_handling`) and `test_p6_real_jobs.py` (`test_provider_errors_do_not_expose_urls`): monkeypatched retry backoff sleeps (assertions unchanged).
+  - Durations dropped: `test_structured_rubric_scoring_and_keyword_provenance` `20.23s → 6.66s`, `test_quickml_invalid_response_handling` `4.30s → <1.5s`. Full suite: **`125.40s` (`2m05s`)** with 5 added tests (`348 passed, 2 skipped, 0 failed`).
+- **Step 4 — Benchmarks & AppSail Import Safety:**
+  - **Missing benchmark files:** `storage/benchmarks/` does not exist (`benchmark_ref.webm`/`.wav` and `benchmark_ref.txt` absent). Stopped per owner instructions; no other recordings searched or touched.
+  - Added opt-in `scripts/smoke_deepgram_live.py` (max 30.0s WAV clip cap, skipped in CI, never prints keys, prints word timestamps, fillers, and estimated USD cost).
+  - Parameterized `test_worker_mode_app_import_does_not_load_heavy_ml_libs` for both `worker` and `inline` modes: neither imports `av`, `cv2`, `mediapipe`, or `faster_whisper` (Python 3.12 local). Real Python 3.10 verification on AppSail: run `python3.10 -c "import sys, backend.app.main; assert not [m for m in ('av','cv2','mediapipe','faster_whisper') if m in sys.modules]"` inside AppSail build/startup shell or hit `/api/ready` after deploy.
+- **Verification Counts:** Backend `348 passed, 2 skipped, 0 failed, 501 warnings` (`125.40s`); Frontend `36 passed, 0 failed, 0 skipped` (`307.42ms`); Vite build passed (`1,966` modules, `1.27s`, largest chunk `573.46 kB`).
+
 
