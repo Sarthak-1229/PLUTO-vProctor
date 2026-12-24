@@ -178,16 +178,29 @@ class AdzunaIndiaSource(JobSource):
             and (getattr(settings, "ADZUNA_APP_KEY", "") or "").strip()
         )
 
+    def source_attribution_policy(self) -> Dict[str, Any]:
+        return {
+            "source": "adzuna",
+            "label": "Adzuna",
+            "url": "https://www.adzuna.in",
+            "min_logo_width_px": 116,
+            "min_logo_height_px": 23,
+            "requires_written_permission_for_derived_stats": True,
+            "publishing_enabled": bool(settings.ADZUNA_PUBLISHING_ENABLED),
+        }
+
     def _fetch_impl(self, client: httpx.Client, queries: List[Dict[str, str]]) -> List[RawJob]:
         app_id = settings.ADZUNA_APP_ID.strip()
         app_key = settings.ADZUNA_APP_KEY.strip()
         base = settings.ADZUNA_BASE_URL.rstrip("/")
         country = (getattr(settings, "ADZUNA_COUNTRY", "in") or "in").strip().lower()
+        max_q = max(1, int(getattr(settings, "ADZUNA_MAX_QUERIES_PER_RUN", 18)))
         out: List[RawJob] = []
         reported_totals: List[int] = []
+        calls_made = 0
 
-        # Budget-safe default: cap queries per cycle so free tier quota lasts
-        for q in queries[:18]:
+        # Budget-safe cap: never exceed ADZUNA_MAX_QUERIES_PER_RUN per ingestion cycle
+        for q in queries[:max_q]:
             what = q.get("what", "").strip()
             where = q.get("where", "").strip()
             params: Dict[str, Any] = {
@@ -203,6 +216,11 @@ class AdzunaIndiaSource(JobSource):
 
             url = f"{base}/jobs/{country}/search/1"
             resp = client.get(url, params=params)
+            calls_made += 1
+            if resp.status_code == 429:
+                self.last_calls_made = calls_made
+                self.last_error = "Adzuna rate limit (HTTP 429)"
+                raise RuntimeError("Adzuna rate limit (HTTP 429)")
             resp.raise_for_status()
             payload = resp.json()
             count_val = payload.get("count")

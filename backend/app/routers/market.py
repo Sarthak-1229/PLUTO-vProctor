@@ -5,7 +5,7 @@ import asyncio
 from weakref import WeakKeyDictionary
 from typing import Any, Callable, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
@@ -15,8 +15,8 @@ from backend.app.db.models import User
 from backend.app.services.authorization import ADMIN_ROLES, require_roles
 from backend.app.services.durable_job_queue import enqueue_market_ingest_job
 from backend.app.services.market_service import (
-    get_cached_market_response,
     cache_market_response,
+    get_cached_market_entry,
     get_market_role_detail,
     get_market_role_postings,
     get_market_roles,
@@ -42,45 +42,71 @@ def _load_public_data(sessions: Callable, read: Callable, args, kwargs):
         return read(db, *args, **kwargs)
 
 
-async def _public_read(sessions: Callable, read: Callable, *args, **kwargs) -> Response:
+_MARKET_CACHE_CONTROL = "public, max-age=60, stale-while-revalidate=240"
+
+
+def _build_cached_response(body: bytes, etag: str, request: Optional[Request]) -> Response:
+    headers = {
+        "ETag": etag,
+        "Cache-Control": _MARKET_CACHE_CONTROL,
+    }
+    inm = request.headers.get("if-none-match") if request is not None else None
+    if inm and inm.strip() == etag:
+        return Response(status_code=304, headers=headers)
+    return Response(content=body, media_type="application/json", headers=headers)
+
+
+async def _public_read(request: Optional[Request], sessions: Callable, read: Callable, *args, **kwargs) -> Response:
     key = (sessions, read, args, tuple(kwargs.items()))
+    # Lock-free fast path on cache hits so 100 concurrent readers never contend on asyncio.Lock
+    cached = get_cached_market_entry(key)
+    if cached is not None:
+        return _build_cached_response(cached[0], cached[1], request)
+
     locks = _READ_LOCKS.setdefault(asyncio.get_running_loop(), {})
     lock = locks.setdefault(hash(key) % 64, asyncio.Lock())
     async with lock:
-        body = get_cached_market_response(key)
-        if body is None:
-            data = await run_in_threadpool(_load_public_data, sessions, read, args, kwargs)
-            if data is None:
-                raise HTTPException(status_code=404, detail="Role family not found.")
-            body = JSONResponse(data).body
-            # Unsupported detail reads must still record each view as unmet demand.
-            if data.get("interview_supported") is not False:
-                cache_market_response(key, body)
-    return Response(content=body, media_type="application/json")
+        cached = get_cached_market_entry(key)
+        if cached is not None:
+            return _build_cached_response(cached[0], cached[1], request)
+        data = await run_in_threadpool(_load_public_data, sessions, read, args, kwargs)
+        if data is None:
+            raise HTTPException(status_code=404, detail="Role family not found.")
+        body = JSONResponse(data).body
+        # Unsupported detail reads must still record each view as unmet demand.
+        if data.get("interview_supported") is not False:
+            etag = cache_market_response(key, body)
+        else:
+            import hashlib
+            etag = f'"{hashlib.sha256(body).hexdigest()[:16]}"'
+    return _build_cached_response(body, etag, request)
 
 
 @router.get("/api/market/roles")
 async def list_market_roles(
+    request: Request,
     city: Optional[str] = Query(None),
     level: Optional[str] = Query(None),
     q: Optional[str] = Query(None),
     sessions: Callable = Depends(market_sessions),
 ) -> Response:
     """List real role families with DB-backed open postings counts (never calls external APIs)."""
-    return await _public_read(sessions, get_market_roles, city=city, level=level, q=q)
+    return await _public_read(request, sessions, get_market_roles, city=city, level=level, q=q)
 
 
 @router.get("/api/market/roles/{family}")
 async def get_role_detail(
+    request: Request,
     family: str,
     sessions: Callable = Depends(market_sessions),
 ) -> Response:
     """Detailed market demand stats, top skills, companies, and city/source breakdown for a role family."""
-    return await _public_read(sessions, get_market_role_detail, family)
+    return await _public_read(request, sessions, get_market_role_detail, family)
 
 
 @router.get("/api/market/roles/{family}/postings")
 async def list_role_postings(
+    request: Request,
     family: str,
     city: Optional[str] = Query(None),
     work_mode: Optional[str] = Query(None),
@@ -91,6 +117,7 @@ async def list_role_postings(
 ) -> Response:
     """Paginated active job postings mapped to the given role family."""
     return await _public_read(
+        request,
         sessions, get_market_role_postings,
         family,
         city=city,
@@ -103,11 +130,12 @@ async def list_role_postings(
 
 @router.get("/api/market/skills/trending")
 async def trending_skills(
+    request: Request,
     limit: int = Query(25, ge=1, le=100),
     sessions: Callable = Depends(market_sessions),
 ) -> Response:
     """Most requested skills across active postings over the last 30 days."""
-    return await _public_read(sessions, get_trending_skills, limit=limit)
+    return await _public_read(request, sessions, get_trending_skills, limit=limit)
 
 
 @router.get("/api/market/status")

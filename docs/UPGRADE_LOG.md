@@ -391,4 +391,137 @@ The inherited work included a candidate model and experiment notes. The figures 
 - **Vite patch upgrade:** `vite` `8.3.4` → `8.3.8` (`devDependencies` only); `npm audit` now reports **`0 vulnerabilities`**.
 - **`HF_HUB_OFFLINE` / `TOKENIZERS_PARALLELISM` audit:** Confirmed set **only** in `backend/tests/conftest.py` (0 hits in Dockerfiles, `config.py`, `docs/`, `catalyst*.json`, or `.env*`).
 
+---
 
+## 17. Final Phases B–F Completion & Audit Status Table (2026-12-24)
+
+### Phase B — P5 Realtime & Frontend Resilience (`41c40f9`, `eefd62a`, `ad369b7`)
+- **R-1:** All 8 `async def` handlers in `backend/app/routers/admin_rooms.py` offload sync SQLAlchemy work via `run_in_threadpool` with isolated `SessionLocal()` sessions.
+- **R-2:** RFC coturn REST API short-lived HMAC-SHA1 TURN credentials (`TURN_SHARED_SECRET`, `TURN_CREDENTIAL_TTL_SECONDS`) in `transport_adapter.py` and `room_service.py` (static fallback when unset; master secret never exposed).
+- **R-3:** Pinned MediaPipe WASM self-hosted in `frontend/public/mediapipe/wasm/`; `liveGazeDetector.js` points to `/mediapipe/wasm` (zero `@latest` CDN); `nginx.conf`, `nginx.staging.conf`, and `backend/app/core/errors.py` CSP updated (`cdn.jsdelivr.net` removed).
+- **R-4 & FE-6:** `BrowserSupportBanner.jsx` detects missing `SpeechRecognition` (non-blocking notice), missing `getUserMedia`/`MediaRecorder` (blocking notice), and offline state.
+- **FE-2:** `LiveInterviewRoom.jsx` adds pong timeout check (35s), exponential backoff reconnect (1s–15s, max 8), snapshot resync, and `ensureAccessToken()` after reload.
+- **FE-4 / FE-8 / FE-9:** `authFetch` adds 20s timeout + retry on idempotent `GET`/`HEAD` (`502`/`503`/`504`); `App.jsx` restores `screening` and `processing` steps on reload; per-route `<ErrorBoundary key={routeGuard.view}>`; `WaitingRoom.jsx` surfaces repeated polling errors; `ProcessingStep.jsx` handles `waiting_for_capacity`.
+- **Memory-only access token (`AUTH_TOKEN_STORAGE=memory|local`, default `memory`):** `BroadcastChannel('pluto_auth')` multi-tab login/logout sync, `navigator.locks` refresh race guard, `"session expired"` redirect to `/login?reason=expired`, instant rollback via `AUTH_TOKEN_STORAGE=local`.
+- **Code splitting:** All 18 JS chunks `< 500 kB` (largest `vendor-react` `206.0 KiB`, `index` `112.6 KiB` down from `573.7 kB`).
+- **Playwright E2E:** `frontend/playwright.config.js` + `frontend/e2e/smoke.spec.js` (fake cam/mic flags, zero `@latest` CDN, zero `pluto_access_token` in `localStorage`, two-tab `BroadcastChannel` login/logout). Result: **`3 passed, 0 failed`** (`4.3s`).
+
+### Phase C — Market API Performance (`588ab14`)
+- Migration **`0012_market_perf_indexes`** (`ix_job_postings_active_family_seen`, `ix_job_postings_active_seen`); round-trip verified & `EXPLAIN QUERY PLAN` verified.
+- Lock-free cache fast path + `ETag` / `Cache-Control` / `304 Not Modified`.
+- 3 × 100 concurrent requests (200 postings): **cold `p95=379.64ms` → `256.14ms`**, **warm1 `p95=179.58ms`**, **warm2 `p95=180.99ms`** (target `< 300ms`: **PASS**, down from `337–372ms` warm / `570.9ms` cold).
+
+### Phase D — Adzuna Attribution & Quota (`6d2323c`)
+- **`ADZUNA_PUBLISHING_ENABLED` kept `false`.** Added `ADZUNA_DAILY_CALL_BUDGET=250`, `ADZUNA_MAX_QUERIES_PER_RUN=18`, `SKIPPED_QUOTA` guard, HTTP `429` handling, and `source_attribution_policy()` (`https://www.adzuna.in`, min `116×23 px`).
+- Market API exposes `sources_enabled`, `market_data_available`, `adzuna_publishing_enabled`; UI displays `"Market data unavailable"` instead of zeros when no source is active.
+
+### Phase E — P7 Observability, Load Tests & Warnings (`86e898e`)
+- Prometheus `GET /metrics` (gated by `METRICS_TOKEN` or admin JWT), optional zero-cost `SENTRY_DSN` hook (`backend/app/core/observability.py`).
+- k6 load-test suite (`loadtest/browse.js`, `market_api_bench.js`, `mixed_interview_start.js`, `upload_chunked.js`, `ws_rooms.js`) + `loadtest/run_local_smoke.py`; results recorded in `docs/loadtest/LOCAL_RESULTS.md`.
+- Go-live checklist & deploy/rollback runbook in `docs/deployment/GO_LIVE_CHECKLIST.md`.
+- Fixed SQLite Python 3.12 datetime adapter warnings in `llm_budget.py` (`507` → **`19` warnings** total; remaining `18` SQLite warnings + `1` upstream FastAPI/Starlette `TestClient` warning).
+
+### Phase F — Final Hardening & `gitleaks` Full-History Scan
+- Full history scan (`109` commits): **`0` new leaks**. `4` legacy `generic-api-key` hits remain in prior history only (`backend/tests/test_bootstrap_and_spa.py:92`, `docs/STAGING_ENVIRONMENT_REFERENCE.md:103`, `docs/DEPLOYMENT_CONFIGURATION_REFERENCE.md:226`, `.agent/gsd-file-manifest.json:54`), plus the old bootstrap password in 5 pre-redaction commits (`e27afed`, `881becb`, `ff3cf7f`, `d330f64`, `6fcd78f`). Current tree redacted at `files/01_AUDIT_FINDINGS.md:14`.
+
+### Final Verification Counts
+- **Backend (`pytest backend\tests -q --tb=short`):** **`358 passed, 2 skipped, 0 failed, 19 warnings`** (`124.31s`). 2 skipped await `TEST_POSTGRES_URL` / Docker.
+- **Frontend (`npm --prefix frontend test`):** **`37 passed, 0 failed, 0 skipped`**.
+- **Vite build (`npm --prefix frontend run build`):** **Passed** (`1,966` modules, `1.05s`, all 18 JS chunks `< 500 kB`, largest `210.91 kB`).
+- **Playwright E2E:** **`3 passed, 0 failed`** (`4.3s`).
+- **`npm audit`:** **`0 vulnerabilities`**.
+- **Migrations:** `0004`–`0012` (`0012_market_perf_indexes` is HEAD).
+
+### Final Audit Status Table
+
+| Category / ID | Status | Commit / Evidence |
+|---|---|---|
+| **S-** (Security, secrets, auth tokens, worker HMAC) | **PARTIAL** | Current tree redacted (`6abd187`), worker HMAC isolated & negative-tested (`P3`), memory-only token default (`ad369b7`), CSP hardened (`eefd62a`). **Pending owner:** rotate old bootstrap password; 4 legacy `gitleaks` history hits (no rewrite). |
+| **D-** (Database, PostgreSQL 16, migrations `0004`–`0012`) | **PARTIAL** | PG pooling, SQLite→PG migration script, migrations `0004`–`0012` round-trip tested on SQLite (`588ab14`). **NOT VERIFIED:** live PostgreSQL 16 (`2` skipped tests; Docker missing). |
+| **U-** (Uploads, streaming, chunking, GDPR delete, caps) | **FIXED** | `8a59b21` + follow-ups: 200 MB video / 10 MB resume caps, 5 MB chunked upload with retry, disk guard, cleanup, recorder bitrate cap. |
+| **P-** (Durable worker queue, retries, circuit breaker, LLM/ASR budgets) | **FIXED** | `8257e75`–`68513c9`, `74b5772`, `956cdbd`, `a257f28`: Option B 1-call eval, shared DB counters, 8,000 TPM deferral + 2h ceiling, Deepgram credit reservation. **NOT VERIFIED:** live provider keys, Docker worker build, speech benchmark. |
+| **L-** (LLM & embedding resilience, L-3 ONNX MiniLM) | **FIXED** | `1bb5ce4`, `b9e801e`, `c411b1c`, `74b5772`: cloud bypasses Ollama, `scoring_mode`/`asr_provider` badges, ONNX MiniLM (Recall@5 `96.0%`), BM25 fix. **Pending owner:** candidate `.joblib` promotion & real-LLM calibration. |
+| **R-1** (`admin_rooms` async DB calls) | **FIXED** | `41c40f9`: all 8 `async def` handlers offload DB work via `run_in_threadpool` with isolated sessions. |
+| **R-2** (TURN credentials) | **FIXED (code) / NOT VERIFIED (provider)** | `41c40f9`: RFC coturn HMAC-SHA1 ephemeral creds implemented. **Pending owner:** TURN server account/URL/secret. |
+| **R-3** (Self-hosted pinned MediaPipe WASM & CSP) | **FIXED** | `eefd62a` + Phase F `errors.py`: `/mediapipe/wasm/`, zero `@latest` CDN, CSP updated in nginx & backend. |
+| **R-4** (`SpeechRecognition` detection notice) | **FIXED** | `ad369b7`: `BrowserSupportBanner.jsx` warns cleanly when absent. |
+| **R-5** (Playwright E2E tests) | **FIXED** | `ad369b7`: `frontend/e2e/smoke.spec.js` (`3 passed`, fake cam/mic flags). Live backend/staging E2E **NOT VERIFIED**. |
+| **J-1..J-4** (Real jobs API, no inline fetch, Adzuna, coverage) | **FIXED (code) / BLOCKED (Adzuna rights)** | `0009`–`0012`, `6d2323c`: zero outbound HTTP on user routes, durable `MARKET_INGEST`, 25 real families (23 supported), `ADZUNA_PUBLISHING_ENABLED=false`, `"Market data unavailable"` UI. **Pending owner:** Adzuna written permission & live import precision check. |
+| **BE-1..BE-4** (Concurrency, locks, BM25 fix, worker isolation) | **FIXED** | No sync lock across `await`, `BE-4` reference BM25 fix, `backend.app.main` import-safety verified for `worker` & `inline` on Python 3.12 (**Python 3.10 AppSail NOT VERIFIED**). |
+| **FE-1..FE-9** (Polling, WS resync, timeouts, CSP, reload restore, errors) | **FIXED** | `ad369b7`, `6d2323c`, `a257f28`: WS reconnect/resync, `authFetch` timeout/retry, offline banner, reload restore, error boundaries, `waiting_for_capacity`, chunk splitting `< 500 kB`. |
+| **P7** (Observability, load tests, checklist) | **FIXED (code) / NOT VERIFIED (staging k6)** | `86e898e`: `/metrics`, env-gated Sentry, 5 k6 scripts, `LOCAL_RESULTS.md`, `GO_LIVE_CHECKLIST.md`. Staging k6 runs await deploy. |
+
+
+
+---
+
+## 18. Post-Docker Check, `gitleaks` Classification & `a257f28` Audit (2026-12-24)
+
+### Environment Probes (Read-Only)
+- **Docker Desktop:** **NOT FOUND** on `PATH`, `C:\Program Files\Docker\...`, `%LOCALAPPDATA%\Programs\Docker\...`, or Windows services (`DOCKER_SERVICES: NONE`). → **Items 1 (live PostgreSQL 16), 2 (`backend/Dockerfile.worker` build & container run), and 4 (PG load tests) remain BLOCKED.**
+- **`storage/benchmarks/`:** **MISSING** (no `benchmark_ref.*`). → **Item 3 Whisper benchmark remains BLOCKED.**
+- **`DEEPGRAM_API_KEY` / `TEST_POSTGRES_URL` / `.env` / `backend/.env` / `k6`:** All **NOT SET / MISSING**. → **Deepgram 30s live smoke test & k6 CLI runs remain BLOCKED.**
+
+### Item 5 — Classification of the 4 `gitleaks` History Hits (No Values Printed)
+| Location | Commit | Real key? | Classification |
+|---|---|---|---|
+| `backend/tests/test_bootstrap_and_spa.py:92` | `698f4e7` | **NO** | Test/placeholder pattern (len=97) |
+| `docs/STAGING_ENVIRONMENT_REFERENCE.md:103` | `8dd38cc` | **NO** | Placeholder/doc example on `SECRET_KEY` (len=45) |
+| `docs/DEPLOYMENT_CONFIGURATION_REFERENCE.md:226` | `7f0dce2` | **NO** | Placeholder/doc example on `SECRET_KEY` (len=45) |
+| `.agent/gsd-file-manifest.json:54` | `aa83ff4` | **NO** | SHA-256 file integrity hash of `get-shit-done/bin/lib/secrets.cjs` |
+
+*(The separate old bootstrap admin password in pre-redaction history commits `e27afed`, `881becb`, `ff3cf7f`, `d330f64`, `6fcd78f` still requires owner rotation in Catalyst.)*
+
+### Item 6 — Review of Commit `a257f28` (*"anser evaluation fixed"*)
+- **Scope (11 files):** Committed the Phase A close-out work (`config.py`, `analysis_service.py`, `answer_eval_service.py`, `durable_job_queue.py`, `worker.py`, `test_step3_llm_budget_option_b.py`, `UPGRADE_LOG.md`, `frontend/package*.json` Vite `8.3.4 → 8.3.8`, `processingState.js`, `test_processing_state.js`).
+- **What changed in answer evaluation:** Added optional `force_fallback: bool = False` and `fallback_reason: Optional[str] = None` to `evaluate_interview_batched(...)` (and threaded through `analysis_service.run_analysis(...)`). When `force_fallback=True`, it skips the LLM call and records `scoring_mode="fallback"` with `fallback_reason` in both `answer_score` and `session.screening_details["scoring_fallback_reason"]`. **Zero change** to scoring weights, 60/40 blend, off-topic gate (`< 0.25`), or algorithmic relevance math.
+- **Score-ordering guarantee:** Protected by `backend/tests/test_phase_d_monotonic_scoring.py::test_monotonic_answer_grading_sanity` **and** verified directly under `force_fallback=True`: `Reference=99.2 > Partial=63.5 > Vague=0.2 > Off-topic=0.0 >= Empty=0.0` (**PASS**).
+
+---
+
+## 19. Live Docker PostgreSQL 16, `grafana/k6`, Interrupted Download & Worker Sizing (2026-12-24)
+
+- **Docker Engine Discovered:** `Docker 29.10.2` running at `C:\Users\Sarthak\AppData\Local\Programs\DockerDesktop\resources\bin\docker.exe` (`16 CPUs`, `~2.0 GB RAM` VM).
+- **Item 1 — Live PostgreSQL `16.16` (`postgres:16-alpine`): VERIFIED**
+  - `alembic upgrade head` (`→ 0012_market_perf_indexes`) + `alembic check` (`No new upgrade operations detected`): **PASS**.
+  - `0008 → 0012 → 0008 → 0012` downgrade/upgrade round-trip WITH live sessionless `MARKET_INGEST` row (`mjob_pg_test`, `payload_json={"test": true}`): archived cleanly into `alembic_0009_sessionless_jobs` and restored verbatim on re-upgrade: **PASS**.
+  - Offline `0009` `DO $$ ... to_regclass(...) ... END $$` PL/pgSQL block executed directly in `psql`: **PASS (`DO`)**.
+  - Both previously skipped live PostgreSQL tests (`test_alembic_upgrade_live_postgresql`, `test_postgres_migration_script_live_roundtrip`): **6/6 PASS** after fixing stale `resumes` column names in `test_p1_database.py` (`stored_key`/`size_bytes`/`is_default` → `storage_key`/`file_size_bytes`/`is_active`).
+  - `scripts/migrate_sqlite_to_postgres.py` (dry-run + real `--truncate` on a copy of `backend/app/pluto.db`): **exact match across all 33 tables** (`questions: 1799/1799`, `jobs: 18/18`, `sessions: 16/16`, `proctoring_events: 108/108`, `reports: 5/5`, `session_questions: 96/96`, `users: 3/3`, `companies: 6/6`, `candidate_profiles: 2/2`).
+- **Item 2 — Worker Build, Sizing & Live Interrupted Download: PARTIAL**
+  - **Live interrupted Range download resume (Uvicorn + PG16):** **VERIFIED (`LIVE_RANGE_RESUME_OK`)** — `6,291,460` bytes, mid-stream TCP reset injected at `300 KB`, resumed at exact byte `307200` (`206 Partial Content`), SHA-256 match `True`, `0.19s`.
+  - **`backend/Dockerfile.worker` optimization:** Removed unused `ffmpeg` (PyAV bundles FFmpeg libs) and `build-essential` (all `requirements-worker.txt` deps ship prebuilt wheels).
+  - **Docker image build (`docker build -f backend/Dockerfile.worker`):** **BLOCKED** by host network throttling inside Docker (`deb.debian.org`: `30 KB/s`, `files.pythonhosted.org`: `91 KB/s`; `huggingface.co`: `900 KB/s`). Build on GitHub Actions CI or a faster network to capture final image size.
+  - **Local artifact sizes & fixture run (`fixture_synth_001.webm`, `15.0s`, `220.2 KB`):**
+    - `face_landmarker.task`: `3.58 MB` · `minilm_onnx/model.onnx`: `86.22 MB` · `tokenizer.json`: `0.44 MB`.
+    - Idle `14.9 MB` → After video `rss=152.3 MB, peak=155.4 MB (3.82s)` → After audio (`faster_whisper base.en int8`) `rss=328.1 MB, peak=473.8 MB (3.07s)`.
+    - **`WORKER_CONCURRENCY` recommendation:** Keep **`WORKER_CONCURRENCY=1`** on 2 GB containers (safe headroom with ONNX MiniLM + long video buffers); `2` only on 4 GB+.
+- **Item 3 — Speech Benchmarks (`storage/benchmarks/`) & Deepgram 30s Smoke Test: BLOCKED**
+  - `storage/benchmarks/` is missing; `DEEPGRAM_API_KEY` is not set in Process/User/Machine env.
+- **Item 4 — `grafana/k6` Load Tests on Live PostgreSQL `16.16`: VERIFIED** (recorded in `docs/loadtest/POSTGRES_K6_RESULTS.md`):
+  - `market_api_bench.js` (50 VUs, 20s, `4,331` reqs): `0.00%` errors, **`p95=107.17ms`** (`< 300ms`: **PASS**).
+  - `mixed_interview_start.js` (10 VUs, 15s, `80` reqs): `0.00%` errors, **`p95=135.34ms`** (`< 2500ms`: **PASS**).
+  - `browse.js` (50 VUs, 15s, `1,236` reqs): `0.00%` errors, **`p95=397.23ms`** (`< 2000ms`: **PASS**).
+  - PG16 `EXPLAIN ANALYZE`: postings index scan **`0.178 ms`**, trending skills **`0.240 ms`**.
+
+## 20. Hosted SQLite and worker verification (2026-12-24)
+
+GitHub already had `1e51c26` on `upgrade`. The first backend run at that revision had 357 passes, one failure and two skips. An existing test used separate databases for Alembic and the startup guard. An isolated reproduction also showed that an unstamped ORM-created SQLite snapshot could already contain the unique ingestion index.
+
+- `9cc0409` checks the existing SQLite index in revision 0010 before creating it. A conflicting definition stops startup. Tests cover empty and unstamped files, repeated starts, a conflicting index and the strict PostgreSQL path. The head stays at `0012_market_perf_indexes`.
+- `3784b56` adds a CI worker image build and an offline smoke run with one worker and a 2 GiB limit. Docker build checks passed with zero warnings. The local Python smoke loaded MediaPipe, produced a normalized 384-dimensional MiniLM embedding and exercised faster-whisper on one second of silence. Image size and Linux peak RSS await the CI job.
+- `924476c` records the existing squash commit as a parent on `upgrade`. The old branch tip and squash commit shared an identical tree. The merge preserved every file and resolved the 18 conflicts in the initial PR preview.
+
+| Local check | Result |
+| --- | --- |
+| Full backend rerun | 361 passed, 2 skipped, 0 failed, 19 warnings, exit 0 in 187.53 seconds |
+| Live PostgreSQL checks | Both skipped because TEST_POSTGRES_URL was absent. Section 19 records the earlier PostgreSQL run. |
+| Frontend | 37 passed, 0 failed, 0 skipped |
+| Vite | 1,966 modules, 18 JavaScript chunks, largest 210,910 bytes |
+| Local Playwright | 3 passed with installed Chromium and fake media. The first launch used an empty sandbox cache. The successful run used an isolated Vite preview. |
+
+The [development Web Client](https://pluto-vproctor-60088200944.development.catalystserverless.in/app/index.html) redirected to [AppSail](https://plutovproctor.development.catalystappsail.in/) in Chromium. Direct and redirected loads rendered with zero console and page errors. The direct response had CSP without jsDelivr. The three MediaPipe WASM binaries returned HTTP 200 with the correct MIME type and binary signature. Health, readiness, auth configuration and market roles returned HTTP 200. Auth storage was `memory`.
+
+All 25 unique family IDs matched the catalog. The API reported zero postings for every family, no sources, no timestamp and `market_data_available=false`. Live counts remain unverified. The checks used anonymous reads and did not run an import or call paid providers.
+
+The reference audio, transcript and Deepgram key were absent. No managed PostgreSQL URL, TURN configuration, QuickML balance confirmation or Adzuna permission was available. Provider order, live follow-ups, Whisper size, publishing and the active relevance model retain their prior settings. The [go-live checklist](deployment/GO_LIVE_CHECKLIST.md) tracks the owner inputs, staging tests, credential rotation and worker deployment.

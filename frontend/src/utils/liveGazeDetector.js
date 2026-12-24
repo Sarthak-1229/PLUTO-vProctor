@@ -154,9 +154,7 @@ export class LiveGazeDetector {
     if (this.isReady && this.landmarker) return true
     try {
       const { FaceLandmarker, FilesetResolver } = await import('@mediapipe/tasks-vision')
-      const fileset = await FilesetResolver.forVisionTasks(
-        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm'
-      )
+      const fileset = await FilesetResolver.forVisionTasks('/mediapipe/wasm')
       this.landmarker = await FaceLandmarker.createFromOptions(fileset, {
         baseOptions: {
           modelAssetPath: '/models/face_landmarker.task',
@@ -173,9 +171,7 @@ export class LiveGazeDetector {
       console.warn('GPU FaceLandmarker init failed, falling back to CPU:', err)
       try {
         const { FaceLandmarker, FilesetResolver } = await import('@mediapipe/tasks-vision')
-        const fileset = await FilesetResolver.forVisionTasks(
-          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm'
-        )
+        const fileset = await FilesetResolver.forVisionTasks('/mediapipe/wasm')
         this.landmarker = await FaceLandmarker.createFromOptions(fileset, {
           baseOptions: {
             modelAssetPath: '/models/face_landmarker.task',

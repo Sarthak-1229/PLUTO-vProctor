@@ -77,6 +77,8 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
     REDIS_URL: str = ""
     RETENTION_DAYS: int = 30
+    SENTRY_DSN: str = ""  # Optional; never commit a real DSN
+    METRICS_TOKEN: str = ""  # Optional bearer token for /metrics scraping (admin JWT also accepted)
 
     # Upload Caps, Streaming & Retention (P2 — measured from real recordings: ~10.8-11.5 MB/min standard; 1.2 Mbps cap => ~95 MB/10 min)
     MAX_VIDEO_UPLOAD_BYTES: int = 200 * 1024 * 1024       # 200 MB hard cap
@@ -134,6 +136,7 @@ class Settings(BaseSettings):
     SECRET_KEY: str = ""
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, ge=1, le=1440)
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7, ge=1, le=90)
+    AUTH_TOKEN_STORAGE: Literal["memory", "local"] = "memory"  # Rollback flag: set 'local' to restore localStorage tokens
     COOKIE_SECURE: bool = _IN_CATALYST_APPSAIL
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
     REFRESH_COOKIE_NAME: str = "pluto_refresh_token"
@@ -148,6 +151,8 @@ class Settings(BaseSettings):
     TURN_SERVER_URLS: List[str] = []
     TURN_USERNAME: str = ""
     TURN_CREDENTIAL: str = ""
+    TURN_SHARED_SECRET: str = ""  # coturn REST API static-auth-secret for short-lived HMAC credentials
+    TURN_CREDENTIAL_TTL_SECONDS: int = Field(default=3600, ge=60, le=86400)
 
     # Database Configuration
     DATABASE_URL: str = (
@@ -289,6 +294,8 @@ class Settings(BaseSettings):
     ADZUNA_APP_KEY: str = ""
     ADZUNA_BASE_URL: str = "https://api.adzuna.com/v1/api"
     ADZUNA_COUNTRY: str = "in"
+    ADZUNA_DAILY_CALL_BUDGET: int = Field(default=250, ge=1, le=50000)
+    ADZUNA_MAX_QUERIES_PER_RUN: int = Field(default=18, ge=1, le=100)
     JOOBLE_KEY: str = ""
     MARKET_INGEST_ENABLED: bool = True
     MARKET_INGEST_INTERVAL_HOURS: int = Field(default=6, ge=1, le=168)

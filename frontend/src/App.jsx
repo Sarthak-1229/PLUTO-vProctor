@@ -1,13 +1,16 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, lazy, Suspense } from 'react'
 import { FileText, ShieldAlert } from 'lucide-react'
 import { LiveGazeDetector } from './utils/liveGazeDetector'
 import { InterviewFSM, INTERVIEW_STATES, saveSessionState, loadSessionState, clearSessionState } from './utils/interviewFSM'
 import {
   authFetch,
+  broadcastAuthEvent,
   readCookie,
   refreshAccessToken,
   resolveRouteAccess,
   setAccessToken,
+  setTokenStorageMode,
+  subscribeAuthEvents,
 } from './utils/authClient'
 import { uploadRecordingChunked } from './utils/chunkedUpload'
 import { classifyAnalysisStatus, nextPollDelayMs, POLL_MAX_CONSECUTIVE_ERRORS } from './utils/processingState'
@@ -20,21 +23,31 @@ import { RoleSelectStep } from './components/RoleSelectStep'
 import { ScreeningStep } from './components/ScreeningStep'
 import { SystemCheckStep } from './components/SystemCheckStep'
 import { CalibrationStep } from './components/CalibrationStep'
-import { InterviewRoom } from './components/InterviewRoom'
 import { ProcessingStep } from './components/ProcessingStep'
-import { ReportView } from './components/ReportView'
-import { CandidateDashboard } from './components/CandidateDashboard'
-import { SettingsModal } from './components/SettingsModal'
 import { CandidateAuthPage, AdminLoginPage } from './components/AuthPages'
-import { CandidateProfilePage } from './components/CandidateProfilePage'
-import { ResumeLibraryPage } from './components/ResumeLibraryPage'
-import { RecommendationsPage } from './components/RecommendationsPage'
-import { LearningRoadmapPage } from './components/LearningRoadmapPage'
-import { AdminConsolePage } from './components/AdminConsolePage'
-import { RoomJoinPage } from './components/RoomJoinPage'
-import { WaitingRoom } from './components/WaitingRoom'
-import { LiveInterviewRoom } from './components/LiveInterviewRoom'
-import RecordFixturePage from './RecordFixturePage'
+
+// Route-level code splitting so every JS bundle stays comfortably under 500 kB
+const InterviewRoom = lazy(() => import('./components/InterviewRoom').then((m) => ({ default: m.InterviewRoom })))
+const ReportView = lazy(() => import('./components/ReportView').then((m) => ({ default: m.ReportView })))
+const CandidateDashboard = lazy(() => import('./components/CandidateDashboard').then((m) => ({ default: m.CandidateDashboard })))
+const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })))
+const CandidateProfilePage = lazy(() => import('./components/CandidateProfilePage').then((m) => ({ default: m.CandidateProfilePage })))
+const ResumeLibraryPage = lazy(() => import('./components/ResumeLibraryPage').then((m) => ({ default: m.ResumeLibraryPage })))
+const RecommendationsPage = lazy(() => import('./components/RecommendationsPage').then((m) => ({ default: m.RecommendationsPage })))
+const LearningRoadmapPage = lazy(() => import('./components/LearningRoadmapPage').then((m) => ({ default: m.LearningRoadmapPage })))
+const AdminConsolePage = lazy(() => import('./components/AdminConsolePage').then((m) => ({ default: m.AdminConsolePage })))
+const RoomJoinPage = lazy(() => import('./components/RoomJoinPage').then((m) => ({ default: m.RoomJoinPage })))
+const WaitingRoom = lazy(() => import('./components/WaitingRoom').then((m) => ({ default: m.WaitingRoom })))
+const LiveInterviewRoom = lazy(() => import('./components/LiveInterviewRoom').then((m) => ({ default: m.LiveInterviewRoom })))
+const RecordFixturePage = lazy(() => import('./RecordFixturePage'))
+
+function RouteFallback() {
+  return (
+    <div className="py-16 text-center font-black uppercase text-xs text-slate-600">
+      Loading view...
+    </div>
+  )
+}
 
 const STEPS = [
   { id: 'select', label: '1. Role & Resume' },
@@ -49,7 +62,11 @@ const STEPS = [
 export default function App() {
   // Check developer fixture recording route first without conditional hooks
   if (typeof window !== 'undefined' && window.location.pathname.startsWith('/dev/record-fixture')) {
-    return <RecordFixturePage />
+    return (
+      <Suspense fallback={<RouteFallback />}>
+        <RecordFixturePage />
+      </Suspense>
+    )
   }
   return <MainApp />
 }
@@ -132,6 +149,7 @@ function MainApp() {
     async function initAuth() {
       let enabled = isHostedOrigin
       let demoEnabled = false
+      let tokenStorage = 'memory'
       const maxAttempts = isHostedOrigin ? 4 : 1
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         try {
@@ -140,6 +158,7 @@ function MainApp() {
             const cfg = await cfgRes.json()
             enabled = Boolean(cfg.auth_enabled)
             demoEnabled = Boolean(cfg.demo_credentials_enabled)
+            tokenStorage = cfg.auth_token_storage === 'local' ? 'local' : 'memory'
             break
           }
         } catch {
@@ -149,6 +168,7 @@ function MainApp() {
           await new Promise((resolve) => setTimeout(resolve, 1200 * (attempt + 1)))
         }
       }
+      setTokenStorageMode(tokenStorage)
       if (active) {
         setAuthEnabled(enabled)
         setDemoCredentialsEnabled(demoEnabled)
@@ -203,6 +223,39 @@ function MainApp() {
     }
   }, [authReady, routeGuard.redirectTo, pathname])
 
+  // Multi-tab auth sync (BroadcastChannel + localStorage event fallback) and session-expired handling
+  useEffect(() => {
+    return subscribeAuthEvents((ev) => {
+      if (ev.type === 'LOGOUT') {
+        setAccessToken(null)
+        setCurrentUser(null)
+        if (typeof window !== 'undefined' && window.localStorage) {
+          try { window.localStorage.removeItem('pluto_user') } catch {}
+        }
+        setBannerError('You were signed out in another tab.')
+        if (authEnabled) navigate('/login')
+      } else if (ev.type === 'SESSION_EXPIRED') {
+        setAccessToken(null)
+        setCurrentUser(null)
+        if (typeof window !== 'undefined' && window.localStorage) {
+          try { window.localStorage.removeItem('pluto_user') } catch {}
+        }
+        setBannerError('Your session expired. Please sign in again to continue.')
+        if (authEnabled) navigate('/login?reason=expired')
+      } else if (ev.type === 'LOGIN' && ev.user) {
+        setCurrentUser(ev.user)
+        setCandidateName((prev) => prev || ev.user.full_name || '')
+        if (typeof window !== 'undefined' && window.localStorage) {
+          try { window.localStorage.setItem('pluto_user', JSON.stringify(ev.user)) } catch {}
+        }
+        // Silently acquire an in-memory access token via the shared HttpOnly refresh cookie
+        refreshAccessToken().catch(() => {})
+      } else if (ev.type === 'REFRESH_COMPLETE' && ev.user) {
+        setCurrentUser((prev) => prev || ev.user)
+      }
+    })
+  }, [authEnabled])
+
   const handleLogout = async () => {
     const csrf = readCookie('pluto_csrf_token')
     try {
@@ -221,6 +274,7 @@ function MainApp() {
         window.localStorage.removeItem('pluto_access_token')
       } catch {}
     }
+    broadcastAuthEvent({ type: 'LOGOUT' })
     handleResetSession()
     navigate(authEnabled ? '/login' : '/')
   }
@@ -252,19 +306,27 @@ function MainApp() {
     }
     fetchJobs()
 
-    // Try session restore on mount
+    // Try session restore on mount (preserves interview, screening, processing & report on reload)
     const saved = loadSessionState()
     if (saved && saved.sessionId && saved.currentStep) {
       setSessionId(saved.sessionId)
       if (saved.candidateName) setCandidateName(saved.candidateName)
       if (saved.selectedJob) setSelectedJob(saved.selectedJob)
+      if (saved.screeningResult) setScreeningResult(saved.screeningResult)
       if (saved.questions) setQuestions(saved.questions)
       if (saved.currentQuestionIndex !== undefined) setCurrentQuestionIndex(saved.currentQuestionIndex)
-      if (saved.currentStep === 'report' || saved.currentStep === 'interview') {
+      if (['report', 'interview', 'screening', 'processing'].includes(saved.currentStep)) {
         setCurrentStep(saved.currentStep)
       }
     }
   }, [])
+
+  // Resume status polling if restored directly onto the processing step after page reload (FE-8)
+  useEffect(() => {
+    if (authReady && currentStep === 'processing' && sessionId && !pollTimerRef.current) {
+      pollAnalysisStatus(0, 0)
+    }
+  }, [authReady, currentStep, sessionId])
 
   // Auto-fetch report data if entering or restored on report step without reportData
   useEffect(() => {
@@ -288,11 +350,12 @@ function MainApp() {
         currentStep,
         candidateName,
         selectedJob,
+        screeningResult,
         questions,
         currentQuestionIndex,
       })
     }
-  }, [sessionId, currentStep, candidateName, selectedJob, questions, currentQuestionIndex])
+  }, [sessionId, currentStep, candidateName, selectedJob, screeningResult, questions, currentQuestionIndex])
 
   // Initialize camera and microphone when entering precheck/calibration/interview
   useEffect(() => {
@@ -753,6 +816,7 @@ function MainApp() {
                 if (typeof window !== 'undefined' && window.localStorage) {
                   try { window.localStorage.setItem('pluto_user', JSON.stringify(user)) } catch {}
                 }
+                broadcastAuthEvent({ type: 'LOGIN', user })
                 if (authMode === 'register') {
                   navigate('/profile?onboarding=1')
                 } else {
@@ -770,12 +834,15 @@ function MainApp() {
                 if (typeof window !== 'undefined' && window.localStorage) {
                   try { window.localStorage.setItem('pluto_user', JSON.stringify(user)) } catch {}
                 }
+                broadcastAuthEvent({ type: 'LOGIN', user })
                 navigate('/admin')
               }}
             />
           )}
 
-          {authReady && routeGuard.view === 'admin' && (
+          <ErrorBoundary key={routeGuard.view} onReset={() => navigate('/')}>
+            <Suspense fallback={<RouteFallback />}>
+              {authReady && routeGuard.view === 'admin' && (
             <AdminConsolePage
               currentUser={currentUser}
               onNavigate={navigate}
@@ -943,29 +1010,37 @@ function MainApp() {
               )}
             </>
           )}
+            </Suspense>
+          </ErrorBoundary>
         </main>
 
         {/* Candidate Past Sessions Drawer */}
-        <CandidateDashboard
-          isOpen={isDashboardOpen}
-          onClose={() => setIsDashboardOpen(false)}
-          currentUser={currentUser}
-          authEnabled={authEnabled}
-          onNavigate={navigate}
-          onLoadPastReport={(pastSid) => {
-            setSessionId(pastSid)
-            setIsDashboardOpen(false)
-            navigate(`/report/${pastSid}`)
-          }}
-        />
+        <Suspense fallback={null}>
+          {isDashboardOpen && (
+            <CandidateDashboard
+              isOpen={isDashboardOpen}
+              onClose={() => setIsDashboardOpen(false)}
+              currentUser={currentUser}
+              authEnabled={authEnabled}
+              onNavigate={navigate}
+              onLoadPastReport={(pastSid) => {
+                setSessionId(pastSid)
+                setIsDashboardOpen(false)
+                navigate(`/report/${pastSid}`)
+              }}
+            />
+          )}
 
-        {/* Proctoring Settings Modal */}
-        <SettingsModal
-          isOpen={isSettingsOpen}
-          onClose={() => setIsSettingsOpen(false)}
-          activePreset={activePreset}
-          onSelectPreset={handleSelectPreset}
-        />
+          {/* Proctoring Settings Modal */}
+          {isSettingsOpen && (
+            <SettingsModal
+              isOpen={isSettingsOpen}
+              onClose={() => setIsSettingsOpen(false)}
+              activePreset={activePreset}
+              onSelectPreset={handleSelectPreset}
+            />
+          )}
+        </Suspense>
       </div>
     </ErrorBoundary>
   )

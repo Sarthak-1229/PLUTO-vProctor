@@ -46,6 +46,8 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     """Manage application startup and shutdown lifecycle cleanly."""
     logger.info(f"Starting {settings.APP_NAME} in {settings.ENVIRONMENT} mode...")
     settings.validate_runtime_safety()
+    from backend.app.core.observability import init_sentry_if_configured
+    init_sentry_if_configured()
     from backend.app.db.bootstrap import ensure_database_ready
     ensure_database_ready()
     job_queue.start_workers()
@@ -87,6 +89,8 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
             response.headers["X-Request-ID"] = req_id
             response.headers["X-Response-Time-MS"] = str(duration_ms)
             response.headers.update(SECURITY_HEADERS)
+            from backend.app.core.observability import record_http_metric
+            record_http_metric(request.method, response.status_code)
 
             # Log completion (avoiding PII in URL params)
             path = request.url.path
@@ -223,6 +227,41 @@ def health_check():
     if not is_hosted_or_prod:
         payload["ollama_endpoint"] = settings.OLLAMA_BASE_URL
     return payload
+
+
+@app.get("/metrics")
+def prometheus_metrics(request: Request):
+    """Prometheus text metrics endpoint (gated by METRICS_TOKEN or admin JWT when configured/auth enabled)."""
+    from backend.app.core.observability import render_prometheus_metrics
+    from backend.app.db.database import SessionLocal
+    from backend.app.services.authorization import ADMIN_ROLES, _extract_bearer_token, resolve_user_from_token
+    from backend.app.services.security_service import constant_time_equals
+
+    configured_token = (getattr(settings, "METRICS_TOKEN", "") or "").strip()
+    authorized = False
+    auth_header = (request.headers.get("authorization") or "").strip()
+    if configured_token and auth_header.lower().startswith("bearer "):
+        supplied = auth_header.split(" ", 1)[1].strip()
+        if constant_time_equals(configured_token, supplied):
+            authorized = True
+    if not authorized and not settings.AUTH_ENABLED and not configured_token:
+        authorized = True
+    if not authorized and settings.AUTH_ENABLED:
+        with SessionLocal() as db:
+            tok = _extract_bearer_token(request)
+            if tok:
+                try:
+                    u = resolve_user_from_token(db, tok)
+                    if u and u.role in ADMIN_ROLES:
+                        authorized = True
+                except Exception:
+                    pass
+    if not authorized:
+        return Response(status_code=403, content="Metrics access denied.\n", media_type="text/plain")
+
+    with SessionLocal() as db:
+        text_body = render_prometheus_metrics(db)
+    return Response(content=text_body, media_type="text/plain; version=0.0.4")
 
 
 @app.get("/ready")

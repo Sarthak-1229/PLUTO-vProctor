@@ -600,6 +600,8 @@ class JobPosting(Base):
     __tablename__ = "job_postings"
     __table_args__ = (
         Index("ix_job_postings_active_family_city", "is_active", "role_family_id", "location_city"),
+        Index("ix_job_postings_active_family_seen", "is_active", "role_family_id", "last_seen_at"),
+        Index("ix_job_postings_active_seen", "is_active", "last_seen_at"),
         Index("uq_job_postings_source_external_id", "source", "external_id", unique=True),
     )
 

@@ -170,7 +170,7 @@ def test_postgres_migration_script_live_roundtrip(tmp_path):
         "VALUES ('usr_pg', 'pg@example.com', 'hash_pg', 'PG User', 'candidate', 1, 1, 1, 0, 0)"
     )
     conn.execute(
-        "INSERT INTO resumes (id, user_id, original_filename, stored_key, mime_type, size_bytes, sha256_hash, is_default) "
+        "INSERT INTO resumes (id, user_id, original_filename, storage_key, mime_type, file_size_bytes, sha256_hash, is_active) "
         "VALUES ('res_pg', 'usr_pg', 'cv.pdf', 'resumes/res_pg.pdf', 'application/pdf', 1024, 'abc123', 1)"
     )
     conn.execute(

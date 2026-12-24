@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import collections
 import datetime
+import hashlib
 import json
 import logging
 import statistics
@@ -47,7 +48,7 @@ logger = logging.getLogger("pluto.market_service")
 
 _CACHE_LOCK = threading.Lock()
 _CACHE_TTL_SEC = 300.0  # 5 minutes
-_RESPONSE_CACHE: Dict[tuple, Tuple[float, bytes]] = {}
+_RESPONSE_CACHE: Dict[tuple, Tuple[float, bytes, str]] = {}
 
 
 def _utcnow_naive() -> datetime.datetime:
@@ -59,20 +60,27 @@ def clear_market_cache() -> None:
         _RESPONSE_CACHE.clear()
 
 
-def get_cached_market_response(key: tuple) -> Optional[bytes]:
+def get_cached_market_entry(key: tuple) -> Optional[Tuple[bytes, str]]:
     now = time.monotonic()
     with _CACHE_LOCK:
         entry = _RESPONSE_CACHE.get(key)
         if entry and entry[0] > now:
-            return entry[1]
+            return entry[1], entry[2]
     return None
 
 
-def cache_market_response(key: tuple, val: bytes) -> None:
+def get_cached_market_response(key: tuple) -> Optional[bytes]:
+    entry = get_cached_market_entry(key)
+    return entry[0] if entry is not None else None
+
+
+def cache_market_response(key: tuple, val: bytes, etag: Optional[str] = None) -> str:
+    tag = etag or f'"{hashlib.sha256(val).hexdigest()[:16]}"'
     with _CACHE_LOCK:
         if len(_RESPONSE_CACHE) > 256:
             _RESPONSE_CACHE.clear()
-        _RESPONSE_CACHE[key] = (time.monotonic() + _CACHE_TTL_SEC, val)
+        _RESPONSE_CACHE[key] = (time.monotonic() + _CACHE_TTL_SEC, val, tag)
+    return tag
 
 
 def _load_domain_question_counts() -> Dict[str, int]:
@@ -252,6 +260,29 @@ def ingest_market_jobs(
         if not src.is_enabled():
             summary["sources"].append({"source": src.name, "status": "skipped_disabled"})
             continue
+
+        if src.name == "adzuna":
+            from backend.app.services.interview_cap import get_ist_date_str
+            today_ist_start = datetime.datetime.strptime(get_ist_date_str(now), "%Y-%m-%d") - datetime.timedelta(hours=5, minutes=30)
+            today_runs = (
+                db.query(IngestionRun)
+                .filter(
+                    IngestionRun.source == "adzuna",
+                    IngestionRun.status == "SUCCESS",
+                    IngestionRun.started_at >= today_ist_start,
+                )
+                .count()
+            )
+            max_q = max(1, int(getattr(settings, "ADZUNA_MAX_QUERIES_PER_RUN", 18)))
+            budget = max(1, int(getattr(settings, "ADZUNA_DAILY_CALL_BUDGET", 250)))
+            est_calls_today = today_runs * max_q
+            if est_calls_today + min(len(query_plan), max_q) > budget:
+                summary["sources"].append({
+                    "source": "adzuna",
+                    "status": "SKIPPED_QUOTA",
+                    "reason": f"Daily call budget reached ({est_calls_today}/{budget})",
+                })
+                continue
 
         run = IngestionRun(
             id=f"ing_{src.name}_{uuid.uuid4().hex[:10]}",
@@ -616,14 +647,20 @@ def get_market_roles(
         })
 
     results.sort(key=lambda r: (-r["open_postings"], not r["interview_supported"], r["display_name"]))
+    sources_enabled = any(s.is_enabled() for s in get_default_job_sources())
+    total_postings = sum(int(r["open_postings"] or 0) for r in results)
+    market_data_available = bool(freshness["data_as_of"] is not None or total_postings > 0)
     payload = {
         "roles": results,
         "city": city_filter or "All India / Global",
         "data_as_of": freshness["data_as_of"],
         "sources": freshness["sources"],
+        "sources_enabled": sources_enabled,
+        "market_data_available": market_data_available,
+        "adzuna_publishing_enabled": bool(getattr(settings, "ADZUNA_PUBLISHING_ENABLED", False)),
         "is_stale": freshness["is_stale"],
         "attribution": {
-            "adzuna": {"label": "Adzuna", "url": "https://www.adzuna.in"},
+            "adzuna": {"label": "Adzuna", "url": "https://www.adzuna.in", "min_logo_width_px": 116, "min_logo_height_px": 23},
         },
     }
     return payload
@@ -666,6 +703,8 @@ def get_market_role_detail(db: Session, role_family_id: str) -> Optional[Dict[st
         "computed_at": st.computed_at.isoformat() if st and st.computed_at else None,
         "data_as_of": freshness["data_as_of"],
         "sources": freshness["sources"],
+        "sources_enabled": any(s.is_enabled() for s in get_default_job_sources()),
+        "market_data_available": bool(freshness["data_as_of"] is not None or (st and st.open_postings > 0)),
         "is_stale": freshness["is_stale"],
     }
     return detail

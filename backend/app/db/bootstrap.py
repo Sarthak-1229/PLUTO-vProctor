@@ -602,6 +602,15 @@ def ensure_database_ready() -> Dict[str, Any]:
         from backend.app.db import models as _models  # noqa: F401
 
         if settings.ENVIRONMENT in {"staging", "production"}:
+            if settings.is_sqlite:
+                # AppSail's ephemeral/Stratus-restored SQLite DB has no separate pre-deploy job;
+                # run Alembic programmatically to head (no alembic.ini required), then verify.
+                from alembic import command as alembic_command
+                from alembic.config import Config as AlembicConfig
+                cfg = AlembicConfig()
+                cfg.set_main_option("script_location", str(settings.APP_DIR.parent / "alembic"))
+                cfg.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+                alembic_command.upgrade(cfg, "head")
             require_current_schema()
         else:
             Base.metadata.create_all(bind=engine)

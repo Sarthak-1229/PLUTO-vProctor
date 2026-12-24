@@ -18,12 +18,68 @@ def _make_memory_db():
     return Session()
 
 
+@pytest.mark.parametrize("existing_schema", [False, True], ids=["empty", "unstamped"])
+def test_hosted_sqlite_bootstrap_upgrades_to_head(tmp_path, monkeypatch, existing_schema):
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+    from backend.app.db import bootstrap, database
+
+    url = f"sqlite:///{(tmp_path / 'hosted.db').as_posix()}"
+    engine = create_engine(url)
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(settings, "DATABASE_URL", url)
+    monkeypatch.setattr(settings, "ENVIRONMENT", "staging")
+    monkeypatch.setattr(settings, "AUTO_SEED_DB", False)
+    monkeypatch.setattr(bootstrap, "_restore_sqlite_from_stratus", lambda **kw: False)
+    try:
+        assert inspect(engine).get_table_names() == []
+        if existing_schema:
+            Base.metadata.create_all(engine)
+        heads = ScriptDirectory(str(settings.APP_DIR.parent / "alembic")).get_heads()
+        for _ in range(2):  # Cold start and restart on the same file.
+            bootstrap.ensure_database_ready()
+            with engine.connect() as conn:
+                assert set(MigrationContext.configure(conn).get_current_heads()) == set(heads)
+                assert inspect(conn).has_table("role_families")
+                indexes = inspect(conn).get_indexes("processing_jobs")
+                assert any(ix["name"] == "uq_processing_jobs_active_market_ingest" and ix["unique"]
+                           for ix in indexes)
+    finally:
+        engine.dispose()
+
+
+def test_hosted_sqlite_rejects_conflicting_queue_index(tmp_path, monkeypatch):
+    from alembic import command
+    from alembic.config import Config
+    from backend.app.db import bootstrap, database
+
+    url = f"sqlite:///{(tmp_path / 'conflict.db').as_posix()}"
+    cfg = Config()
+    cfg.set_main_option("script_location", str(settings.APP_DIR.parent / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", url)
+    command.upgrade(cfg, "0009_real_jobs")
+    engine = create_engine(url)
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(settings, "DATABASE_URL", url)
+    monkeypatch.setattr(settings, "ENVIRONMENT", "staging")
+    monkeypatch.setattr(bootstrap, "_restore_sqlite_from_stratus", lambda **kw: False)
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE UNIQUE INDEX uq_processing_jobs_active_market_ingest "
+                                 "ON processing_jobs(kind) WHERE status = 'RUNNING'")
+        with pytest.raises(RuntimeError, match="Conflicting SQLite index"):
+            bootstrap.ensure_database_ready()
+    finally:
+        engine.dispose()
+
+
 def test_hosted_bootstrap_rejects_unmigrated_database(monkeypatch):
-    """Hosted startup must not create unstamped tables alongside Alembic."""
+    """Use an empty engine to exercise the PostgreSQL guard without a live server."""
     from backend.app.db import bootstrap, database
 
     engine = create_engine("sqlite:///:memory:")
     monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(settings, "DATABASE_URL", "postgresql+psycopg://localhost/unused")
     monkeypatch.setattr(settings, "ENVIRONMENT", "staging")
     monkeypatch.setattr(bootstrap, "_restore_sqlite_from_stratus", lambda **kw: False)
     with pytest.raises(RuntimeError, match="alembic upgrade head"):

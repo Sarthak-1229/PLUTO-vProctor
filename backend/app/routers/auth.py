@@ -130,6 +130,7 @@ def get_auth_config():
     )
     return {
         "auth_enabled": bool(settings.AUTH_ENABLED),
+        "auth_token_storage": settings.AUTH_TOKEN_STORAGE,
         "hosted_rooms_enabled": bool(settings.HOSTED_ROOMS_ENABLED),
         "live_media_enabled": bool(settings.LIVE_MEDIA_ENABLED),
         "demo_credentials_enabled": is_local_dev,

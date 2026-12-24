@@ -2,9 +2,30 @@
 from __future__ import annotations
 
 import abc
+import base64
+import hashlib
+import hmac
 import json
+import time
 from typing import Any, Dict, List, Optional
 from backend.app.config import settings
+
+
+def generate_ephemeral_turn_credentials(
+    secret: str,
+    *,
+    user_id: str = "pluto",
+    ttl_seconds: int = 3600,
+    now_epoch: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Generate RFC-compatible short-lived TURN REST API credentials (HMAC-SHA1)."""
+    ttl = max(60, min(86400, int(ttl_seconds)))
+    expires_at = int(now_epoch if now_epoch is not None else time.time()) + ttl
+    safe_user = str(user_id or "pluto").replace(":", "_")[:64]
+    username = f"{expires_at}:{safe_user}"
+    digest = hmac.new(secret.encode("utf-8"), username.encode("utf-8"), hashlib.sha1).digest()
+    credential = base64.b64encode(digest).decode("ascii")
+    return {"username": username, "credential": credential, "expires_at": expires_at}
 
 
 class MediaTransportAdapter(abc.ABC):
@@ -16,7 +37,7 @@ class MediaTransportAdapter(abc.ABC):
         raise NotImplementedError
 
     @abc.abstractmethod
-    def get_ice_servers(self) -> List[Dict[str, Any]]:
+    def get_ice_servers(self, *, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """Return configured STUN and TURN server credentials for WebRTC ICE negotiation."""
         raise NotImplementedError
 
@@ -44,19 +65,32 @@ class P2PMediaTransportAdapter(MediaTransportAdapter):
     def get_transport_type(self) -> str:
         return "p2p"
 
-    def get_ice_servers(self) -> List[Dict[str, Any]]:
+    def get_ice_servers(self, *, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
         ice: List[Dict[str, Any]] = []
         for stun_url in settings.STUN_SERVERS:
             if stun_url.strip():
                 ice.append({"urls": stun_url.strip()})
 
+        shared_secret = (getattr(settings, "TURN_SHARED_SECRET", "") or "").strip()
+        ephemeral = None
+        if shared_secret:
+            ephemeral = generate_ephemeral_turn_credentials(
+                shared_secret,
+                user_id=user_id or "anon",
+                ttl_seconds=int(getattr(settings, "TURN_CREDENTIAL_TTL_SECONDS", 3600)),
+            )
+
         for turn_url in settings.TURN_SERVER_URLS:
             if turn_url.strip():
                 server_dict: Dict[str, Any] = {"urls": turn_url.strip()}
-                if settings.TURN_USERNAME:
-                    server_dict["username"] = settings.TURN_USERNAME
-                if settings.TURN_CREDENTIAL:
-                    server_dict["credential"] = settings.TURN_CREDENTIAL
+                if ephemeral is not None:
+                    server_dict["username"] = ephemeral["username"]
+                    server_dict["credential"] = ephemeral["credential"]
+                else:
+                    if settings.TURN_USERNAME:
+                        server_dict["username"] = settings.TURN_USERNAME
+                    if settings.TURN_CREDENTIAL:
+                        server_dict["credential"] = settings.TURN_CREDENTIAL
                 ice.append(server_dict)
         return ice
 
@@ -74,7 +108,7 @@ class P2PMediaTransportAdapter(MediaTransportAdapter):
             "user_id": user_id,
             "user_name": user_name,
             "role": role,
-            "ice_servers": self.get_ice_servers(),
+            "ice_servers": self.get_ice_servers(user_id=user_id),
         }
 
     def validate_signal_payload(self, signal_type: str, payload: Dict[str, Any]) -> bool:
@@ -101,7 +135,7 @@ class SFUMediaTransportAdapter(MediaTransportAdapter):
     def get_transport_type(self) -> str:
         return "sfu"
 
-    def get_ice_servers(self) -> List[Dict[str, Any]]:
+    def get_ice_servers(self, *, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
         return []  # SFU coordinates ICE directly
 
     def generate_join_credentials(
