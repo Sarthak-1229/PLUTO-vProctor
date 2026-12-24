@@ -7,6 +7,30 @@ on:
     branches: [main, master]
 
 jobs:
+  worker-image:
+    name: Build worker and load baked models offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build the CPU worker image
+        run: docker build -f backend/Dockerfile.worker -t pluto-worker:ci .
+
+      - name: Report uncompressed image size
+        run: docker image inspect --format 'WORKER_IMAGE_BYTES={{.Size}}' pluto-worker:ci
+
+      - name: Verify worker imports and offline model loading
+        run: |
+          docker run --rm --network none --memory 2g --memory-swap 2g \
+            -e HF_HUB_OFFLINE=1 -e WORKER_CONCURRENCY=1 \
+            -e DATABASE_URL=sqlite:///:memory: \
+            pluto-worker:ci python -m backend.scripts.smoke_worker_image
+
   backend-test-gate:
     name: Backend Unit, Proctoring & Monotonic Scoring Gate
     runs-on: ubuntu-latest
