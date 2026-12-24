@@ -27,6 +27,7 @@ from backend.app.db.database import SessionLocal
 from backend.app.services.durable_job_queue import (
     claim_next_job,
     complete_job,
+    defer_job_for_quota,
     fail_job,
     reconcile_stuck_jobs,
     record_heartbeat,
@@ -237,6 +238,7 @@ def process_claimed_job(job_id: str, session_id: Optional[str], *, worker_id: st
         return
 
     from backend.app.services.analysis_service import analysis_service
+    from backend.app.services.llm_budget import LLMQuotaTransientError
     if not session_id:
         with SessionLocal() as fdb:
             fail_job(fdb, job_id, "ValueError: FULL_ANALYSIS job missing session_id")
@@ -259,12 +261,29 @@ def process_claimed_job(job_id: str, session_id: Optional[str], *, worker_id: st
                 session_id,
                 video_path_override=video_path,
                 progress_hook=_progress_hook,
+                defer_on_rate_limit=True,
             )
         )
         duration = time.monotonic() - started
         with SessionLocal() as cdb:
             complete_job(cdb, job_id, duration_seconds=duration)
         logger.info("Worker %s completed job %s (session=%s) in %.2fs", worker_id, job_id, session_id, duration)
+    except LLMQuotaTransientError as q_exc:
+        logger.info(
+            "Worker %s deferring job %s (session=%s) for %ds due to LLM rate limit (%s)",
+            worker_id,
+            job_id,
+            session_id,
+            q_exc.retry_after_seconds,
+            q_exc.reason,
+        )
+        with SessionLocal() as fdb:
+            defer_job_for_quota(
+                fdb,
+                job_id,
+                delay_seconds=q_exc.retry_after_seconds,
+                reason=q_exc.reason,
+            )
     except Exception as exc:
         logger.exception("Worker %s failed job %s (session=%s): %s", worker_id, job_id, session_id, exc)
         with SessionLocal() as fdb:

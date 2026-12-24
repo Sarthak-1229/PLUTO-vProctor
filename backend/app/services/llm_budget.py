@@ -21,6 +21,63 @@ from backend.app.services.interview_cap import get_ist_date_str
 logger = logging.getLogger("pluto.llm_budget")
 
 
+class LLMQuotaTransientError(RuntimeError):
+    """Raised when a per-minute LLM quota (RPM/TPM) is reached and the job should be deferred."""
+
+    def __init__(self, message: str, *, reason: str, retry_after_seconds: int = 60, provider: str = "groq") -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.retry_after_seconds = max(5, min(120, int(retry_after_seconds)))
+        self.provider = provider
+
+
+def compute_quota_retry_delay_seconds(
+    db: Optional[Session],
+    provider: str = "groq",
+    est_tokens: int = 0,
+    *,
+    now_utc: Optional[datetime.datetime] = None,
+) -> int:
+    """Compute how many seconds to wait before retrying after a per-minute RPM/TPM block."""
+    if db is None:
+        return 60
+    now = _utcnow_naive(now_utc)
+    one_min_ago = now - datetime.timedelta(seconds=60)
+    prov = (provider or "groq").strip().lower()
+    rpm_limit = int(getattr(settings, "GROQ_FREE_RPM_LIMIT", 10)) if prov == "groq" else 0
+    tpm_limit = int(getattr(settings, "GROQ_FREE_TPM_LIMIT", 8000)) if prov == "groq" else 0
+    try:
+        rows = (
+            db.query(LLMUsageLog.created_at, LLMUsageLog.request_count, LLMUsageLog.input_tokens, LLMUsageLog.output_tokens)
+            .filter(
+                LLMUsageLog.provider == prov,
+                LLMUsageLog.created_at >= one_min_ago,
+                LLMUsageLog.status == "ok",
+            )
+            .order_by(LLMUsageLog.created_at.asc())
+            .all()
+        )
+        if not rows:
+            return 60
+        rem_rpm = sum(int(r[1] or 0) for r in rows)
+        rem_tpm = sum(int(r[2] or 0) + int(r[3] or 0) for r in rows)
+        for created_at, req_cnt, in_tok, out_tok in rows:
+            rem_rpm -= int(req_cnt or 0)
+            rem_tpm -= int(in_tok or 0) + int(out_tok or 0)
+            rpm_ok = (rpm_limit <= 0) or (rem_rpm + 1 <= rpm_limit)
+            tpm_ok = (tpm_limit <= 0) or (rem_tpm + max(0, int(est_tokens)) <= tpm_limit)
+            if rpm_ok and tpm_ok:
+                age_sec = (now - _utcnow_naive(created_at)).total_seconds()
+                wait_sec = int(math.ceil(max(0.0, 60.0 - age_sec))) + 2
+                return max(5, min(65, wait_sec))
+        oldest = _utcnow_naive(rows[0][0])
+        age_sec = (now - oldest).total_seconds()
+        wait_sec = int(math.ceil(max(0.0, 60.0 - age_sec))) + 2
+        return max(5, min(65, wait_sec))
+    except Exception:
+        return 60
+
+
 def _utcnow_naive(now_utc: Optional[datetime.datetime] = None) -> datetime.datetime:
     if now_utc is None:
         return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)

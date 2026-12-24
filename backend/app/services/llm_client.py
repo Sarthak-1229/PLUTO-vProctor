@@ -438,11 +438,14 @@ class LLMClient:
         db: Optional[Any] = None,
         session_id: Optional[str] = None,
         est_output_tokens: int = 350,
+        defer_on_rate_limit: bool = False,
     ) -> Optional[Any]:
         """Generate structured JSON (cloud bypasses Ollama on failure; local uses _GPU_LOCK)."""
         from backend.app.services.health_telemetry import health_telemetry
         from backend.app.services.llm_budget import (
+            LLMQuotaTransientError,
             check_llm_quota_available,
+            compute_quota_retry_delay_seconds,
             estimate_tokens,
             increment_shared_metric,
             parse_llm_provider_order,
@@ -472,6 +475,30 @@ class LLMClient:
                 if prov_name == primary_name:
                     allowed, reason = check_llm_quota_available(db, primary_name, est_in, est_output_tokens)
                     if not allowed:
+                        if defer_on_rate_limit and reason in ("rpm_limit", "tpm_limit"):
+                            delay_sec = compute_quota_retry_delay_seconds(
+                                db,
+                                provider=primary_name,
+                                est_tokens=est_in + est_output_tokens,
+                            )
+                            if db is not None:
+                                record_llm_usage(
+                                    db,
+                                    provider=primary_name,
+                                    model=model_name,
+                                    input_tokens=0,
+                                    output_tokens=0,
+                                    request_count=0,
+                                    status="quota_deferred",
+                                    session_id=session_id,
+                                )
+                                increment_shared_metric(db, "llm_quota_deferred_total")
+                            raise LLMQuotaTransientError(
+                                f"{primary_name} per-minute quota reached ({reason}); retry in {delay_sec}s",
+                                reason=reason,
+                                retry_after_seconds=delay_sec,
+                                provider=primary_name,
+                            )
                         if db is not None:
                             record_llm_usage(
                                 db,

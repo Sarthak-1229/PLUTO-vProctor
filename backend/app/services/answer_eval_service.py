@@ -456,6 +456,7 @@ class AnswerEvaluationService:
         role_title: str = "Software Engineer",
         db: Optional[Any] = None,
         session_id: Optional[str] = None,
+        defer_on_rate_limit: bool = False,
     ) -> tuple[Dict[str, Dict[str, Any]], Optional[BatchedSummaryPayload]]:
         """Option B: grade all technical answers AND generate report summary in ONE LLM call.
 
@@ -528,6 +529,7 @@ class AnswerEvaluationService:
                 db=db,
                 session_id=session_id,
                 est_output_tokens=min(1200, 120 * len(eligible_blocks) + 250),
+                defer_on_rate_limit=defer_on_rate_limit,
             )
             if batched_resp is not None:
                 for ans_item in batched_resp.answers:

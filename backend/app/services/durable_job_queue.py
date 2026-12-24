@@ -278,6 +278,32 @@ def fail_job(db: Session, job_id: str, error_msg: str) -> Optional[ProcessingJob
     return job
 
 
+def defer_job_for_quota(
+    db: Session,
+    job_id: str,
+    *,
+    delay_seconds: int,
+    reason: str,
+) -> Optional[ProcessingJob]:
+    """Re-queue a job after a transient per-minute LLM quota block without burning crash attempts."""
+    now = _utcnow_naive()
+    job = db.query(ProcessingJob).filter(ProcessingJob.id == job_id).first()
+    if job is None:
+        return None
+    wait_s = max(5, min(120, int(delay_seconds)))
+    job.attempts = max(0, int(job.attempts) - 1)
+    job.status = "RETRYING"
+    job.locked_by = None
+    job.locked_at = None
+    job.run_after = now + datetime.timedelta(seconds=wait_s)
+    job.last_error = f"LLMQuotaTransientError: {reason}"[:2000]
+    job.stage = f"Waiting for LLM rate-limit window ({reason}, retry in {wait_s}s)"
+    job.updated_at = now
+    db.commit()
+    db.refresh(job)
+    return job
+
+
 def release_job_lock(db: Session, job_id: str) -> None:
     """Release a running job's lock gracefully on worker SIGTERM so another worker can pick it up."""
     now = _utcnow_naive()

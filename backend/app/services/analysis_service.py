@@ -87,8 +87,16 @@ class AnalysisService:
         *,
         video_path_override: Optional[Path] = None,
         progress_hook: Optional[Any] = None,
+        defer_on_rate_limit: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Run video and audio pipelines concurrently and commit derived rows idempotently in ONE transaction."""
+        from backend.app.services.llm_budget import LLMQuotaTransientError
+
+        should_defer_quota = (
+            bool(defer_on_rate_limit)
+            if defer_on_rate_limit is not None
+            else (settings.PROCESSING_MODE == "worker")
+        )
         db = SessionLocal()
         session = None
         try:
@@ -328,6 +336,7 @@ class AnalysisService:
                         role_title=role_title,
                         db=db,
                         session_id=session_id,
+                        defer_on_rate_limit=should_defer_quota,
                     )
                     for item_key, sq_obj in tech_sq_by_id.items():
                         sq_obj.answer_score = scores_map[item_key]
@@ -369,6 +378,17 @@ class AnalysisService:
             }
 
             return final_result
+
+        except LLMQuotaTransientError as q_exc:
+            db.rollback()
+            _analysis_status[session_id] = {
+                "status": "RETRYING",
+                "video_progress": 0.5,
+                "audio_progress": 0.5,
+                "stage": f"Waiting for LLM rate-limit window ({q_exc.reason}, retry in {q_exc.retry_after_seconds}s)",
+                "error": str(q_exc),
+            }
+            raise
 
         except Exception as e:
             db.rollback()
