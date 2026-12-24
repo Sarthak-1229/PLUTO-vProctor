@@ -47,7 +47,7 @@ jobs:
       - name: Install System Dependencies (FFmpeg)
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libgl1
+          sudo apt-get install -y ffmpeg libgl1 libegl1 libgles2
 
       - name: Install Python Dependencies
         run: |
