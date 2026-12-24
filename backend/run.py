@@ -48,19 +48,8 @@ _boot_error_type: str | None = None
 def _load_application() -> None:
     global _real_app, _job_queue, _boot_error, _boot_error_type
     try:
-        # Step 0: Pre-populate ephemeral /tmp/pluto.db from bundled SQLite database if missing
-        bundled_db = _here / "app" / "pluto.db"
-        target_db = Path("/tmp/pluto.db")
-        if bundled_db.exists() and (not target_db.exists() or target_db.stat().st_size == 0):
-            import shutil
-            try:
-                target_db.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(bundled_db, target_db)
-                print(f"[PLUTO AppSail] Copied bundled database to /tmp/pluto.db ({bundled_db.stat().st_size} bytes)", flush=True)
-            except Exception as copy_err:
-                print(f"[PLUTO AppSail] DB copy skipped: {copy_err}", flush=True)
-
-        # Step 0.5: Load git-ignored AppSail runtime secrets file if present (Console env vars take precedence)
+        # Step 0: Load git-ignored AppSail runtime secrets file if present (Console env vars take precedence).
+        # Schema initialization is handled purely by ensure_database_ready() — never copy a bundled .db file.
         env_secrets_file = _here / ".env.appsail"
         if env_secrets_file.is_file():
             for raw_line in env_secrets_file.read_text(encoding="utf-8").splitlines():
@@ -82,6 +71,17 @@ def _load_application() -> None:
         bootstrap_summary = ensure_database_ready()
         print(f"[PLUTO AppSail] DB bootstrap summary: {bootstrap_summary}", flush=True)
         job_queue.start_workers()
+
+        # Non-blocking LLM /models startup check (never blocks port binding or prints secrets)
+        try:
+            from backend.app.services.health_telemetry import health_telemetry
+            threading.Thread(
+                target=health_telemetry.check_llm_models_sync,
+                name="pluto-llm-models-check",
+                daemon=True,
+            ).start()
+        except Exception as check_err:
+            print(f"[PLUTO AppSail] LLM startup check skipped: {check_err}", flush=True)
 
         _real_app = fastapi_app
         _job_queue = job_queue

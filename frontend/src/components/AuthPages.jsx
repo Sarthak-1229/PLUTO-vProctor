@@ -158,14 +158,14 @@ export function CandidateAuthPage({ mode = 'login', demoEnabled = false, onNavig
         {mode === 'login' && demoEnabled && import.meta.env.DEV && (
           <div className="p-3 bg-[#F4F0EA] border-2 border-black rounded-xl text-xs space-y-2">
             <span className="font-black uppercase text-[10px] tracking-wider text-slate-600">
-              Local Dev Candidate Quick-Fill:
+              Local candidate email (enter your own password)
             </span>
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => {
                   setEmail('candidate1@pluto.proctor')
-                  setPassword('Candidate@123')
+                  setPassword('')
                 }}
                 className="px-2.5 py-1 bg-white border border-black rounded-lg text-[11px] font-bold hover:bg-[#FFE600] transition-colors"
               >
@@ -175,7 +175,7 @@ export function CandidateAuthPage({ mode = 'login', demoEnabled = false, onNavig
                 type="button"
                 onClick={() => {
                   setEmail('candidate2@pluto.proctor')
-                  setPassword('Candidate@123')
+                  setPassword('')
                 }}
                 className="px-2.5 py-1 bg-white border border-black rounded-lg text-[11px] font-bold hover:bg-[#FFE600] transition-colors"
               >

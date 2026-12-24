@@ -76,6 +76,45 @@ def test_answer_eval_algorithmic():
     assert len(eval_res["matched_keywords"]) >= 3
 
 
+def test_worker_mode_http_requests_never_run_grading_or_summary(monkeypatch):
+    from unittest.mock import AsyncMock
+    from backend.app.config import settings
+    from backend.app.services.llm_client import llm_client
+    from backend.app.services.answer_eval_service import answer_eval_service
+
+    monkeypatch.setattr(settings, "PROCESSING_MODE", "worker")
+    monkeypatch.setattr(settings, "LLM_BATCHED_MODE", False)
+    grade = AsyncMock(return_value={})
+    summary = AsyncMock(return_value=None)
+    monkeypatch.setattr(answer_eval_service, "evaluate_answer", grade)
+    monkeypatch.setattr(llm_client, "generate_json", summary)
+    pdf = FIXTURES_DIR / "resume_senior_sec_analyst.pdf"
+    session = client.post("/api/resume/upload", data={"job_id": "cybersecurity-analyst"},
+                          files={"file": (pdf.name, pdf.read_bytes(), "application/pdf")}).json()
+    sid = session["session_id"]
+    assert client.post(f"/api/interview/{sid}/start").status_code == 200
+    assert client.post(f"/api/interview/{sid}/question/1/answer",
+                       json={"transcript": "This is a technical answer."}).status_code == 200
+    assert client.get(f"/api/report/{sid}").status_code == 200
+    assert client.get(f"/api/report/{sid}/pdf").status_code == 200
+    grade.assert_not_awaited()
+    summary.assert_not_awaited()
+
+    import asyncio
+    from backend.app.db.models import InterviewReport
+    from backend.app.db.database import SessionLocal
+    from backend.app.services.report_service import report_service
+    summary.return_value = None
+    with SessionLocal() as db:
+        asyncio.run(report_service.generate_report(sid, db, from_worker=True))
+        db.commit()
+        saved = db.query(InterviewReport).filter_by(session_id=sid).one()
+        saved.summary = {**saved.summary, "strengths": None}
+        db.commit()
+    assert client.get(f"/api/report/{sid}").status_code == 200
+    summary.assert_awaited_once()
+
+
 def test_report_endpoints():
     """Verify GET /api/report/{sid} and GET /api/report/{sid}/pdf."""
     # Create a session via resume upload
@@ -83,7 +122,7 @@ def test_report_endpoints():
     with open(pdf_path, "rb") as f:
         up_res = client.post(
             "/api/resume/upload",
-            data={"job_id": "job_sec_analyst"},
+            data={"job_id": "cybersecurity-analyst"},
             files={"file": (pdf_path.name, f, "application/pdf")},
         )
     session_id = up_res.json()["session_id"]

@@ -18,8 +18,9 @@ def test_get_jobs():
     jobs = response.json()
     assert len(jobs) >= 12
     job_ids = {j["id"] for j in jobs}
-    assert "job_sec_analyst" in job_ids
-    assert "job_ml_engineer" in job_ids
+    assert "cybersecurity-analyst" in job_ids
+    assert "job_sec_analyst" not in job_ids
+    assert "ml-engineer" in job_ids
 
 
 def test_search_jobs_trie():
@@ -71,7 +72,7 @@ def test_upload_matching_resume_passes():
     with open(pdf_path, "rb") as f:
         res = client.post(
             "/api/resume/upload",
-            data={"job_id": "job_sec_analyst"},
+            data={"job_id": "cybersecurity-analyst"},
             files={"file": (pdf_path.name, f, "application/pdf")},
         )
     assert res.status_code == 200
@@ -88,7 +89,7 @@ def test_upload_unqualified_resume_rejected():
     with open(pdf_path, "rb") as f:
         res = client.post(
             "/api/resume/upload",
-            data={"job_id": "job_sec_analyst"},
+            data={"job_id": "cybersecurity-analyst"},
             files={"file": (pdf_path.name, f, "application/pdf")},
         )
     assert res.status_code == 200
@@ -105,7 +106,7 @@ def test_screen_endpoint_with_resume_field_and_custom_name():
     with open(pdf_path, "rb") as f:
         res = client.post(
             "/api/resume/screen",
-            data={"job_id": "job_sec_analyst", "candidate_name": "Sarthak Bhosale"},
+            data={"job_id": "cybersecurity-analyst", "candidate_name": "Sarthak Bhosale"},
             files={"resume": (pdf_path.name, f, "application/pdf")},
         )
     assert res.status_code == 200

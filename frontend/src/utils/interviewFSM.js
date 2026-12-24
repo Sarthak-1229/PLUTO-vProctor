@@ -5,6 +5,11 @@
  * IDLE -> SYSTEM_CHECK -> CALIBRATION -> GREETING -> ASKING -> LISTENING -> (FOLLOW_UP) -> NEXT -> WRAP_UP -> UPLOADING -> PROCESSING -> COMPLETE
  */
 
+// A follow-up has a separate database row but occupies the same place in the UI sequence.
+export function answerPosition(index, followUpOrder, awaitingFollowUp) {
+  return { order: followUpOrder ?? index, next: awaitingFollowUp ? null : index + 1 }
+}
+
 export const INTERVIEW_STATES = {
   IDLE: 'IDLE',
   SYSTEM_CHECK: 'SYSTEM_CHECK',

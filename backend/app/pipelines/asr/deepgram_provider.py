@@ -47,8 +47,9 @@ class DeepgramASRProvider(ASRProvider):
         with open(audio_path, "rb") as f:
             audio_bytes = f.read()
 
+        dg_model = (getattr(settings, "DEEPGRAM_MODEL", "nova-2") or "nova-2").strip()
         params: Dict[str, Any] = {
-            "model": "nova-2",
+            "model": dg_model,
             "language": language,
             "filler_words": "true",
             "smart_format": "true",

@@ -1,0 +1,254 @@
+{
+  "role_families": [
+    {
+      "id": "backend-developer",
+      "display_name": "Backend Developer",
+      "description": "Designs server-side APIs, services, and data layers in Python, Java, or Node.js.",
+      "aliases": ["python developer", "java developer", "java backend engineer", "nodejs developer", "node.js developer", "backend engineer", "software engineer backend", "api developer", "django developer", "fastapi developer", "spring boot developer", "golang developer"],
+      "skills_required": ["Python", "SQL", "REST API & Microservices"],
+      "skills_preferred": ["Java", "Node.js", "PostgreSQL", "Redis", "Docker", "FastAPI", "Django", "Spring Boot"],
+      "question_domains": ["Databases", "Web Development", "OOP/Software Design", "Data Structures and Algorithms"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "frontend-developer",
+      "display_name": "Frontend Developer",
+      "description": "Builds accessible, responsive web interfaces using React, TypeScript, HTML, and CSS.",
+      "aliases": ["react developer", "reactjs developer", "ui developer", "web developer frontend", "frontend engineer", "angular developer", "vue developer", "html developer", "javascript developer", "nextjs developer"],
+      "skills_required": ["JavaScript", "HTML", "CSS", "React"],
+      "skills_preferred": ["TypeScript", "Next.js", "Tailwind CSS", "Redux", "Webpack", "Jest"],
+      "question_domains": ["Web Development", "OOP/Software Design"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "full-stack-developer",
+      "display_name": "Full-Stack Developer",
+      "description": "Delivers end-to-end web applications spanning frontend UI, backend APIs, and databases.",
+      "aliases": ["fullstack developer", "full stack engineer", "mern developer", "mean developer", "web developer", "software developer", "sde", "software development engineer"],
+      "skills_required": ["JavaScript", "React", "SQL", "REST API & Microservices"],
+      "skills_preferred": ["TypeScript", "Node.js", "Python", "PostgreSQL", "MongoDB", "Docker", "AWS"],
+      "question_domains": ["Web Development", "Databases", "OOP/Software Design"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "data-analyst",
+      "display_name": "Data Analyst",
+      "description": "Transforms structured data into dashboards, KPIs, and business insights using SQL and Python.",
+      "aliases": ["business intelligence analyst", "bi analyst", "reporting analyst", "analytics engineer", "sql analyst", "junior data analyst"],
+      "skills_required": ["SQL", "Python", "Data Visualization"],
+      "skills_preferred": ["Power BI", "Tableau", "Excel", "Pandas", "Statistics"],
+      "question_domains": ["Data Science/ML", "Databases"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "data-scientist",
+      "display_name": "Data Scientist",
+      "description": "Develops statistical models, experiments, and predictive pipelines on real-world datasets.",
+      "aliases": ["applied scientist", "lead data scientist", "quantitative analyst", "senior data scientist", "data science engineer"],
+      "skills_required": ["Python", "Machine Learning", "SQL"],
+      "skills_preferred": ["Pandas", "NumPy", "Scikit-learn", "Statistics", "PyTorch", "TensorFlow", "NLP"],
+      "question_domains": ["Data Science/ML", "Databases"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "ml-engineer",
+      "display_name": "ML Engineer",
+      "description": "Productionizes machine learning, NLP, LLM, and computer vision models at scale.",
+      "aliases": ["machine learning engineer", "ai engineer", "mlops engineer", "deep learning engineer", "nlp engineer", "computer vision engineer", "genai engineer", "llm engineer"],
+      "skills_required": ["Python", "Machine Learning", "Docker"],
+      "skills_preferred": ["PyTorch", "TensorFlow", "Natural Language Processing", "Computer Vision", "Kubernetes", "MLflow", "ONNX"],
+      "question_domains": ["Data Science/ML", "Databases", "Cloud"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "devops-engineer",
+      "display_name": "DevOps Engineer",
+      "description": "Automates CI/CD pipelines, infrastructure-as-code, containers, and cloud deployments.",
+      "aliases": ["build and release engineer", "platform engineer", "infrastructure engineer", "devsecops engineer", "cicd engineer", "automation devops engineer"],
+      "skills_required": ["Docker", "Kubernetes", "CI/CD"],
+      "skills_preferred": ["Terraform", "Ansible", "Jenkins", "GitHub Actions", "AWS", "Linux", "Prometheus"],
+      "question_domains": ["DevOps/SRE", "Cloud", "Operating Systems/Networks"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "site-reliability-engineer",
+      "display_name": "Site Reliability Engineer",
+      "description": "Ensures high availability, SLOs, observability, and incident response for production systems.",
+      "aliases": ["sre", "sre engineer", "reliability engineer", "production engineer", "systems reliability engineer"],
+      "skills_required": ["Monitoring & Observability", "Operating Systems & Networking", "Kubernetes"],
+      "skills_preferred": ["Prometheus", "Grafana", "Terraform", "Python", "Golang", "AWS", "Docker"],
+      "question_domains": ["DevOps/SRE", "Cloud", "Operating Systems/Networks"],
+      "seniority_levels": ["mid", "senior"]
+    },
+    {
+      "id": "cloud-engineer",
+      "display_name": "Cloud Engineer",
+      "description": "Architects and operates scalable infrastructure on AWS, Azure, or Google Cloud.",
+      "aliases": ["aws engineer", "azure engineer", "gcp engineer", "cloud architect", "solutions architect", "cloud infrastructure engineer", "cloud administrator"],
+      "skills_required": ["AWS", "Cloud Architecture", "Operating Systems & Networking"],
+      "skills_preferred": ["Azure", "GCP", "Terraform", "Docker", "Kubernetes", "IAM", "VPC"],
+      "question_domains": ["Cloud", "Operating Systems/Networks"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "cybersecurity-analyst",
+      "display_name": "Cybersecurity Analyst",
+      "description": "Protects enterprise systems through risk assessment, IAM, vulnerability management, and defense.",
+      "aliases": ["information security analyst", "infosec analyst", "security engineer", "cyber security analyst", "it security engineer", "grc analyst", "security analyst"],
+      "skills_required": ["Network Security & Cryptography", "Application Security"],
+      "skills_preferred": ["SIEM", "Splunk", "IAM", "Zero Trust", "Vulnerability Assessment", "ISO 27001", "OWASP"],
+      "question_domains": ["Security", "Operating Systems/Networks"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "soc-analyst",
+      "display_name": "SOC Analyst",
+      "description": "Monitors security alerts, triages incidents, and investigates threats in a Security Operations Center.",
+      "aliases": ["soc analyst l1", "soc analyst l2", "soc engineer", "incident response analyst", "threat analyst", "blue team analyst", "cyber defense analyst"],
+      "skills_required": ["Network Security & Cryptography", "SIEM"],
+      "skills_preferred": ["Splunk", "QRadar", "Microsoft Sentinel", "EDR", "Wireshark", "Incident Response", "MITRE ATT&CK"],
+      "question_domains": ["Security", "Operating Systems/Networks"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "penetration-tester",
+      "display_name": "Penetration Tester",
+      "description": "Conducts ethical hacking, web/API security testing, and red-team assessments.",
+      "aliases": ["ethical hacker", "vapt engineer", "appsec engineer", "application security engineer", "red team engineer", "pentester", "security researcher"],
+      "skills_required": ["Application Security", "OWASP", "Network Security & Cryptography"],
+      "skills_preferred": ["Burp Suite", "Metasploit", "Nmap", "Kali Linux", "SAST", "DAST", "Python"],
+      "question_domains": ["Security", "Operating Systems/Networks"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "cloud-security-engineer",
+      "display_name": "Cloud Security Engineer",
+      "description": "Secures multi-cloud workloads, IAM policies, container clusters, and CI/CD supply chains.",
+      "aliases": ["aws security engineer", "azure security engineer", "cloudsec engineer", "devsecops specialist"],
+      "skills_required": ["Cloud Architecture", "AWS", "Network Security & Cryptography"],
+      "skills_preferred": ["IAM", "Kubernetes", "Terraform", "CSPM", "KMS", "Zero Trust"],
+      "question_domains": ["Security", "Cloud"],
+      "seniority_levels": ["mid", "senior"]
+    },
+    {
+      "id": "qa-automation-engineer",
+      "display_name": "QA & Automation Engineer",
+      "description": "Designs automated UI, API, and regression test suites to safeguard release quality.",
+      "aliases": ["sdet", "qa engineer", "test engineer", "automation tester", "selenium tester", "software test engineer", "quality analyst", "playwright engineer"],
+      "skills_required": ["QA & Test Automation", "Python"],
+      "skills_preferred": ["Selenium", "Playwright", "Cypress", "Pytest", "JMeter", "Postman", "CI/CD"],
+      "question_domains": ["OOP/Software Design", "Web Development", "Data Structures and Algorithms"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "database-administrator",
+      "display_name": "Database Administrator",
+      "description": "Manages relational and NoSQL databases, tuning queries, backups, replication, and security.",
+      "aliases": ["dba", "postgres dba", "mysql dba", "oracle dba", "sql server dba", "database engineer", "data platform engineer"],
+      "skills_required": ["SQL", "PostgreSQL", "Database Security"],
+      "skills_preferred": ["MySQL", "Oracle", "MongoDB", "Redis", "Replication", "Backup & Recovery", "Linux"],
+      "question_domains": ["Databases", "Operating Systems/Networks"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "network-engineer",
+      "display_name": "Network Engineer",
+      "description": "Configures and troubleshoots enterprise routing, switching, firewalls, VPNs, and DNS.",
+      "aliases": ["network administrator", "network security engineer", "noc engineer", "telecom engineer", "firewall engineer", "cisco network engineer"],
+      "skills_required": ["Operating Systems & Networking", "Network Security & Cryptography"],
+      "skills_preferred": ["TCP/IP", "BGP", "OSPF", "Cisco", "Firewall", "VPN", "DNS", "Load Balancing"],
+      "question_domains": ["Operating Systems/Networks", "Security"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "blockchain-developer",
+      "display_name": "Blockchain Developer",
+      "description": "Develops smart contracts, consensus tooling, and decentralized web3 applications.",
+      "aliases": ["web3 developer", "solidity developer", "smart contract developer", "smart contract auditor", "defi developer"],
+      "skills_required": ["Blockchain & Distributed Ledger", "Application Security"],
+      "skills_preferred": ["Solidity", "Ethereum", "Rust", "Hardhat", "Cryptography", "Node.js"],
+      "question_domains": ["Blockchain", "Security"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "android-developer",
+      "display_name": "Android Developer",
+      "description": "Builds native Android mobile applications with Kotlin, Java, and Jetpack Compose.",
+      "aliases": ["mobile app developer android", "kotlin developer", "android engineer"],
+      "skills_required": ["Java", "OOP & Design Patterns", "Data Structures & Algorithms"],
+      "skills_preferred": ["Kotlin", "Android", "Jetpack Compose", "REST API & Microservices", "Git & Version Control"],
+      "question_domains": ["OOP/Software Design", "Data Structures and Algorithms"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "ios-developer",
+      "display_name": "iOS Developer",
+      "description": "Develops native iPhone and iPad applications with Swift and SwiftUI.",
+      "aliases": ["swift developer", "apple developer", "ios engineer", "mobile app developer ios"],
+      "skills_required": ["OOP & Design Patterns", "Data Structures & Algorithms"],
+      "skills_preferred": ["Swift", "SwiftUI", "iOS", "Xcode", "REST API & Microservices", "Git & Version Control"],
+      "question_domains": ["OOP/Software Design", "Data Structures and Algorithms"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "embedded-systems-engineer",
+      "display_name": "Embedded / Systems Engineer",
+      "description": "Writes low-level firmware, drivers, and systems software in C, C++, and Rust on Linux/RTOS.",
+      "aliases": ["embedded engineer", "firmware engineer", "systems engineer", "linux kernel engineer", "c++ developer", "iot engineer", "embedded software engineer"],
+      "skills_required": ["Operating Systems & Networking", "Data Structures & Algorithms"],
+      "skills_preferred": ["C", "C++", "Rust", "Linux", "RTOS", "Embedded C", "ARM"],
+      "question_domains": ["Operating Systems/Networks", "Data Structures and Algorithms"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "data-engineer",
+      "display_name": "Data Engineer",
+      "description": "Builds ETL/ELT pipelines, data warehouses, and streaming systems for analytics and ML.",
+      "aliases": ["etl developer", "big data engineer", "spark developer", "databricks engineer", "snowflake developer", "hadoop developer", "bi engineer"],
+      "skills_required": ["Python", "SQL", "AWS"],
+      "skills_preferred": ["Apache Spark", "Airflow", "Kafka", "Snowflake", "Databricks", "dbt", "ETL"],
+      "question_domains": ["Databases", "Data Science/ML", "Cloud"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "software-architect",
+      "display_name": "Software Architect",
+      "description": "Leads system design, distributed architecture, scalability, and technical standards.",
+      "aliases": ["principal engineer", "staff engineer", "technical architect", "enterprise architect", "system architect"],
+      "skills_required": ["OOP & Design Patterns", "Cloud Architecture", "REST API & Microservices"],
+      "skills_preferred": ["System Design", "Kafka", "Kubernetes", "PostgreSQL", "AWS", "Redis", "Security"],
+      "question_domains": ["OOP/Software Design", "Cloud", "Databases", "Data Structures and Algorithms"],
+      "seniority_levels": ["senior"]
+    },
+    {
+      "id": "java-fullstack-developer",
+      "display_name": "Java Full-Stack Developer",
+      "description": "Builds enterprise web systems combining Spring Boot microservices with modern JS frontends.",
+      "aliases": ["java full stack", "spring boot fullstack", "j2ee developer", "java react developer", "java angular developer"],
+      "skills_required": ["Java", "SQL", "React"],
+      "skills_preferred": ["Spring Boot", "Hibernate", "Angular", "Docker", "Kubernetes", "AWS"],
+      "question_domains": ["OOP/Software Design", "Databases", "Web Development"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "bioinformatics-analyst",
+      "display_name": "Bioinformatics Analyst",
+      "description": "Analyzes genomic, transcriptomic, and biomedical datasets using computational pipelines.",
+      "aliases": ["computational biologist", "genomics analyst", "bioinformatics scientist", "ngs analyst"],
+      "skills_required": ["Bioinformatics & Genomics", "Python"],
+      "skills_preferred": ["R", "Linux", "SQL", "Nextflow", "Statistics"],
+      "question_domains": ["Bioinformatics"],
+      "seniority_levels": ["fresher", "mid", "senior"]
+    },
+    {
+      "id": "product-manager-tech",
+      "display_name": "Technical Product Manager",
+      "description": "Guides technical roadmaps, API products, and platform strategy across engineering teams.",
+      "aliases": ["technical product manager", "platform product manager", "ai product manager", "associate product manager"],
+      "skills_required": ["SQL", "REST API & Microservices"],
+      "skills_preferred": ["Product Analytics", "Agile", "Scrum", "System Design"],
+      "question_domains": ["Web Development"],
+      "seniority_levels": ["mid", "senior"]
+    }
+  ]
+}

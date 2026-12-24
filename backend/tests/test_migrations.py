@@ -43,6 +43,7 @@ EXPECTED_TABLES = {
     "room_participants",
     "room_questions",
     "room_events",
+    "external_job_postings",
 }
 EXPECTED_INDEXES = {
     "sessions": {"ix_sessions_interview_status", "ix_sessions_candidate_user_id", "ix_sessions_room_id"},
@@ -75,6 +76,13 @@ EXPECTED_INDEXES = {
         "ix_room_events_event_type",
         "ix_room_events_sequence_no",
         "ix_room_events_created_at",
+    },
+    "external_job_postings": {
+        "ix_external_job_postings_external_id",
+        "ix_external_job_postings_fetched_at",
+        "ix_external_job_postings_is_active",
+        "ix_external_job_postings_source",
+        "ix_external_job_postings_title",
     },
 }
 EXPECTED_SESSION_V2_COLUMNS = {"candidate_user_id", "interview_mode", "room_id"}
@@ -128,7 +136,8 @@ def test_alembic_explicit_sqlalchemy_url_overrides_env_override(tmp_path, monkey
 
 def test_alembic_upgrade_copy_of_existing_pluto_db_preserves_data_and_adds_indexes(tmp_path):
     """Upgrading a copy of existing stamped pluto.db adds indexes cleanly with zero data loss."""
-    assert PROD_DB.exists()
+    if not PROD_DB.exists():
+        pytest.skip("Untracked local backend/app/pluto.db not present in this environment.")
     copied_db = tmp_path / "copy_pluto.db"
     shutil.copy2(PROD_DB, copied_db)
 
@@ -185,6 +194,50 @@ def test_alembic_upgrade_copy_of_existing_pluto_db_preserves_data_and_adds_index
         assert "users" not in insp2.get_table_names()
     finally:
         eng2.dispose()
+
+
+def test_market_queue_round_trip_preserves_unscoped_work(tmp_path):
+    """Revision 0008 has nowhere to store jobs without a session."""
+    path = tmp_path / "queue.db"
+    cfg = _make_alembic_cfg(f"sqlite:///{path.as_posix()}")
+    command.upgrade(cfg, "head")
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "INSERT INTO processing_jobs (id, kind, payload_json, run_after, created_at, updated_at) "
+            "VALUES ('market', 'MARKET_INGEST', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+            ('{"trigger":"schedule"}',),
+        )
+    command.downgrade(cfg, "0008_asr_usage_tracking")
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT COUNT(*) FROM processing_jobs").fetchone() == (0,)
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    command.upgrade(cfg, "head")
+    command.check(cfg)
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT id, session_id, payload_json FROM processing_jobs").fetchall() == [
+            ("market", None, '{"trigger":"schedule"}')
+        ]
+
+
+def test_postgres_market_offline_sql_includes_alters_and_drops():
+    """Offline SQL must not silently advance the revision without applying the changes."""
+    buf = io.StringIO()
+    cfg = _make_alembic_cfg("postgresql://localhost/offline", output_buf=buf)
+    base = "0007_processing_jobs_heartbeats"
+    with redirect_stdout(buf):
+        command.upgrade(cfg, f"{base}:head", sql=True)
+        command.downgrade(cfg, f"head:{base}", sql=True)
+    sql = buf.getvalue()
+    for stmt in (
+        "ALTER TABLE jobs ADD COLUMN is_legacy",
+        "ALTER TABLE sessions ADD COLUMN role_family_id",
+        "ALTER TABLE processing_jobs ADD COLUMN payload_json",
+        "ALTER COLUMN session_id DROP NOT NULL",
+        "ALTER COLUMN session_id SET NOT NULL",
+        "DROP TABLE role_families",
+        "DROP TABLE asr_usage_logs",
+    ):
+        assert stmt in sql
 
 
 def test_alembic_postgresql_ddl_compilation_clean():

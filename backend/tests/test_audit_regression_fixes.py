@@ -66,7 +66,7 @@ def test_random_non_resume_files_rejected_on_screen_endpoint():
     for fname, payload, mime in cases:
         res = client.post(
             "/api/resume/screen",
-            data={"job_id": "job_fresher_data"},
+            data={"job_id": "cybersecurity-analyst"},
             files={"file": (fname, payload, mime)},
         )
         assert res.status_code == 400, f"Expected 400 for {fname}, got {res.status_code}: {res.text}"
@@ -258,15 +258,23 @@ def test_storage_service_caches_bucket_discovery(monkeypatch):
 
 
 def test_asr_registry_reads_settings_and_selects_groq(monkeypatch):
-    """ASR registry must read Pydantic settings and auto-select Groq Whisper when configured."""
+    """Groq Whisper is gated OFF by default, and selected only when explicitly enabled."""
     clear_asr_provider_cache()
     monkeypatch.setattr(settings, "ASR_PROVIDER", "auto")
+    monkeypatch.setattr(settings, "ASR_PROVIDER_ORDER", "deepgram,groq,faster_whisper")
     monkeypatch.setattr(settings, "DEEPGRAM_API_KEY", "")
     monkeypatch.setattr(settings, "ASSEMBLYAI_API_KEY", "")
     monkeypatch.setattr(settings, "GROQ_API_KEY", "gsk_test_key_123")
     monkeypatch.delenv("DEEPGRAM_API_KEY", raising=False)
     monkeypatch.delenv("ASSEMBLYAI_API_KEY", raising=False)
 
+    # Default: GROQ_WHISPER_ENABLED is False -> falls back to faster_whisper
+    monkeypatch.setattr(settings, "GROQ_WHISPER_ENABLED", False)
+    assert get_asr_provider().name == "faster_whisper"
+
+    # Explicitly opted in -> selects Groq Whisper
+    clear_asr_provider_cache()
+    monkeypatch.setattr(settings, "GROQ_WHISPER_ENABLED", True)
     provider = get_asr_provider()
     assert isinstance(provider, GroqWhisperASRProvider)
     assert provider.name == "groq"
@@ -275,13 +283,15 @@ def test_asr_registry_reads_settings_and_selects_groq(monkeypatch):
 
 
 def test_asr_registry_selects_zoho_quickml_stt_when_configured(monkeypatch):
-    """ASR registry must auto-select ZohoQuickMLASRProvider when QML STT credentials are set."""
+    """ZohoQuickMLASRProvider is skipped for English by default and selectable for non-English or explicit preference."""
     from backend.app.pipelines.asr.zoho_quickml_provider import ZohoQuickMLASRProvider
 
     clear_asr_provider_cache()
     monkeypatch.setattr(settings, "ASR_PROVIDER", "auto")
+    monkeypatch.setattr(settings, "ASR_PROVIDER_ORDER", "deepgram,zoho_quickml,faster_whisper")
     monkeypatch.setattr(settings, "DEEPGRAM_API_KEY", "")
     monkeypatch.setattr(settings, "GROQ_API_KEY", "")
+    monkeypatch.setattr(settings, "GROQ_WHISPER_ENABLED", False)
     monkeypatch.setattr(settings, "LLM_API_KEY", "")
     monkeypatch.setattr(settings, "ASSEMBLYAI_API_KEY", "")
     monkeypatch.setattr(settings, "QML_PROJECT_ID", "73453000000046001")
@@ -291,7 +301,12 @@ def test_asr_registry_selects_zoho_quickml_stt_when_configured(monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.delenv("ASSEMBLYAI_API_KEY", raising=False)
 
-    provider = get_asr_provider()
+    # Skipped for English auto-selection
+    assert get_asr_provider(language="en").name == "faster_whisper"
+
+    # Selected for non-English audio
+    clear_asr_provider_cache()
+    provider = get_asr_provider(language="hi")
     assert isinstance(provider, ZohoQuickMLASRProvider)
     assert provider.name == "zoho_quickml"
     assert provider.is_available() is True

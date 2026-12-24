@@ -1,7 +1,6 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   Briefcase,
-  Building2,
   UploadCloud,
   FileText,
   Search,
@@ -9,13 +8,23 @@ import {
   Sparkles,
   ArrowRight,
   User,
-  Zap,
   AlertTriangle,
+  BarChart3,
+  Clock,
 } from 'lucide-react'
-import { DEFAULT_JOBS } from '../utils/defaultJobs'
+import { MarketSource } from './MarketSource'
+import { RoleDetailModal } from './RoleDetailModal'
+import { formatOpenPostingsLabel } from '../utils/marketFormat'
+
+const INDIA_CITIES = ['', 'Bengaluru', 'Hyderabad', 'Pune', 'Mumbai', 'Delhi-NCR', 'Chennai', 'Kolkata', 'Ahmedabad']
+const LEVELS = [
+  { value: '', label: 'All Levels' },
+  { value: 'fresher', label: 'Fresher' },
+  { value: 'mid', label: 'Mid-Level' },
+  { value: 'senior', label: 'Senior' },
+]
 
 export function RoleSelectStep({
-  jobs = [],
   selectedJob,
   onSelectJob,
   resumeFile,
@@ -27,28 +36,71 @@ export function RoleSelectStep({
   error = '',
 }) {
   const [searchQuery, setSearchQuery] = useState('')
+  const [cityFilter, setCityFilter] = useState('')
+  const [levelFilter, setLevelFilter] = useState('')
+  const [marketMeta, setMarketMeta] = useState({ data_as_of: null, sources: [], is_stale: false, loaded: false })
+  const [marketRoles, setMarketRoles] = useState([])
+  const [detailRoleId, setDetailRoleId] = useState(null)
   const [isDragging, setIsDragging] = useState(false)
 
-  // Ensure jobs list is always available even during initial network loading
-  const activeJobs = Array.isArray(jobs) && jobs.length > 0 ? jobs : DEFAULT_JOBS
+  useEffect(() => {
+    let active = true
+    setMarketRoles([])
+    setMarketMeta({ loaded: false, sources: [] })
+    const params = new URLSearchParams()
+    if (cityFilter) params.set('city', cityFilter)
+    if (levelFilter) params.set('level', levelFilter)
+    const url = `/api/market/roles${params.toString() ? `?${params.toString()}` : ''}`
+    fetch(url)
+      .then((res) => {
+        if (!res.ok) throw new Error()
+        return res.json()
+      })
+      .then((data) => {
+        if (!active) return
+        if (!Array.isArray(data?.roles)) throw new Error()
+        setMarketRoles(data.roles.map((r) => ({
+          ...r,
+          title: r.display_name || r.title,
+          company: cityFilter || 'India / Global Market',
+          required_skills: r.skills_required || r.required_skills || [],
+          preferred_skills: r.skills_preferred || r.preferred_skills || [],
+          pass_threshold: 0.65,
+          is_role_family: true,
+        })))
+        setMarketMeta({
+          data_as_of: data.data_as_of || null,
+          sources: Array.isArray(data.sources) ? data.sources : [],
+          is_stale: Boolean(data.is_stale),
+          loaded: true,
+        })
+      })
+      .catch(() => {
+        if (active) setMarketMeta({ error: true, loaded: false, sources: [] })
+      })
+    return () => { active = false }
+  }, [cityFilter, levelFilter])
+
+  const activeJobs = marketRoles
 
   const filteredJobs = activeJobs.filter((job) => {
     if (!job) return false
     const q = searchQuery.toLowerCase().trim()
     if (!q) return true
     const titleMatch = (job.title || '').toLowerCase().includes(q)
-    const companyMatch = (job.company || '').toLowerCase().includes(q)
+    const aliasMatch = Array.isArray(job.aliases) && job.aliases.some((a) => String(a).toLowerCase().includes(q))
     const domainMatch = Array.isArray(job.question_domains) && job.question_domains.some((d) => String(d).toLowerCase().includes(q))
     const skillMatch = Array.isArray(job.required_skills) && job.required_skills.some((s) => String(s).toLowerCase().includes(q))
-    return titleMatch || companyMatch || domainMatch || skillMatch
+    return titleMatch || aliasMatch || domainMatch || skillMatch
   })
 
-  // Auto-select first job if none selected
-  React.useEffect(() => {
-    if (!selectedJob && activeJobs.length > 0) {
-      onSelectJob(activeJobs[0])
-    }
+  // Auto-select first interview-supported role if none selected
+  useEffect(() => {
+    if (!activeJobs.length || activeJobs.some((role) => role.id === selectedJob?.id)) return
+    onSelectJob(activeJobs.find((role) => role.interview_supported) || null)
   }, [selectedJob, activeJobs, onSelectJob])
+
+  const selectedUnsupported = !activeJobs.some((role) => role.id === selectedJob?.id && role.interview_supported)
 
   const handleDragOver = (e) => {
     e.preventDefault()
@@ -74,49 +126,88 @@ export function RoleSelectStep({
       <div className="bg-[#FFE600] border-[3px] border-black rounded-3xl p-6 sm:p-8 shadow-[6px_6px_0px_0px_#000] space-y-3">
         <div className="inline-flex items-center space-x-1.5 px-3 py-1 bg-white border-2 border-black rounded-lg text-xs font-black uppercase shadow-[2px_2px_0px_0px_#000]">
           <Sparkles className="w-4 h-4 text-black stroke-[2.5]" />
-          <span>Intelligent Automated Interviewing</span>
+          <span>Real Market Role Families</span>
         </div>
         <h1 className="text-3xl sm:text-4xl font-black text-black tracking-tight uppercase">
-          Step 1: Choose Role & Upload Resume
+          Step 1: Choose Role &amp; Upload Resume
         </h1>
         <p className="text-sm font-bold text-black/80 max-w-2xl">
-          Select your target role and company, enter your candidate details, and upload your resume.
-          Our AI parser evaluates your profile alignment and extracts personalized questions for your interview.
+          Pick a real IT role family backed by verified dataset questions and counts from stored job postings.
+          Upload your resume to evaluate profile fit and launch a tailored mock interview.
         </p>
       </div>
 
+      {/* Freshness / Stale Notice */}
+      {marketMeta.loaded && (marketMeta.is_stale || !marketMeta.data_as_of) && (
+        <div className="p-3 bg-[#FEF9C3] border-2 border-black rounded-xl text-xs font-bold flex items-center gap-2 shadow-[2px_2px_0px_0px_#000]">
+          <Clock className="w-4 h-4 shrink-0" />
+          <span>
+            {marketMeta.data_as_of
+              ? `Market data last updated ${new Date(marketMeta.data_as_of).toLocaleString()} (stale).`
+              : 'Live market ingestion has not run yet — showing verified role families and dataset coverage.'}
+          </span>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        {/* Left Column: Job Selection (7 Cols) */}
-        <div className="lg:col-span-7 bg-white border-[3px] border-black rounded-2xl p-6 shadow-[5px_5px_0px_0px_#000] space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b-2 border-black pb-4">
-            <div className="flex items-center space-x-2">
-              <Briefcase className="w-5 h-5 text-black stroke-[2.5]" />
-              <h2 className="text-lg font-black text-black uppercase">
-                Available Positions ({filteredJobs.length}{filteredJobs.length !== activeJobs.length ? ` of ${activeJobs.length}` : ''})
-              </h2>
+        {/* Left Column: Real Role Families (7 Cols) */}
+        <div className="lg:col-span-7 bg-white border-[3px] border-black rounded-2xl p-6 shadow-[5px_5px_0px_0px_#000] space-y-4">
+          <div className="flex flex-col gap-3 border-b-2 border-black pb-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center space-x-2">
+                <Briefcase className="w-5 h-5 text-black stroke-[2.5]" />
+                <h2 className="text-lg font-black text-black uppercase">
+                  Role Families ({filteredJobs.length}{filteredJobs.length !== activeJobs.length ? ` of ${activeJobs.length}` : ''})
+                </h2>
+              </div>
+              <div className="relative">
+                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 stroke-[2.5]" />
+                <input
+                  type="text"
+                  placeholder="Search roles, aliases, skills..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="pl-9 pr-3 py-1.5 bg-[#F4F0EA] border-2 border-black rounded-lg text-xs font-bold text-black placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#FFE600] w-full sm:w-60"
+                />
+              </div>
             </div>
-            {/* Search Input */}
-            <div className="relative">
-              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 stroke-[2.5]" />
-              <input
-                type="text"
-                placeholder="Search roles, skills, companies..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-9 pr-3 py-1.5 bg-[#F4F0EA] border-2 border-black rounded-lg text-xs font-bold text-black placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#FFE600] w-full sm:w-64"
-              />
+            {/* City & Level Filters */}
+            <div className="flex flex-wrap gap-2">
+              <select
+                aria-label="Filter by city"
+                value={cityFilter}
+                onChange={(e) => setCityFilter(e.target.value)}
+                className="px-2.5 py-1 bg-[#F4F0EA] border-2 border-black rounded-lg text-[11px] font-bold"
+              >
+                <option value="">All India / Global</option>
+                {INDIA_CITIES.filter(Boolean).map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter by experience level"
+                value={levelFilter}
+                onChange={(e) => setLevelFilter(e.target.value)}
+                className="px-2.5 py-1 bg-[#F4F0EA] border-2 border-black rounded-lg text-[11px] font-bold"
+              >
+                {LEVELS.map((lv) => (
+                  <option key={lv.value} value={lv.value}>{lv.label}</option>
+                ))}
+              </select>
             </div>
           </div>
 
-          {/* Job List */}
+          {/* Role List */}
           <div className="space-y-3 max-h-[460px] overflow-y-auto pr-1">
             {filteredJobs.length === 0 ? (
               <div className="text-center py-10 font-bold text-xs uppercase text-slate-500 bg-[#F4F0EA] rounded-xl border-2 border-dashed border-black">
-                No matching positions found for "{searchQuery}". Try a different keyword.
+                {marketMeta.error ? 'Could not load roles. Please retry in a moment.'
+                  : !marketMeta.loaded ? 'Loading roles…' : 'No roles match your search and filters.'}
               </div>
             ) : (
               filteredJobs.map((job) => {
                 const isSelected = selectedJob?.id === job.id
+                const supported = job.interview_supported !== false
                 return (
                   <div
                     key={job.id}
@@ -127,44 +218,76 @@ export function RoleSelectStep({
                         : 'bg-[#F4F0EA] hover:bg-white shadow-[2px_2px_0px_0px_#000] hover:-translate-y-0.5'
                     }`}
                   >
-                    <div className="flex items-start justify-between">
+                    <div className="flex items-start justify-between gap-2">
                       <div>
                         <h3 className="font-black text-sm text-black flex items-center space-x-1.5">
                           <span>{job.title}</span>
                           {isSelected && <CheckCircle2 className="w-4 h-4 text-black stroke-[3]" />}
                         </h3>
-                        <p className="text-xs font-bold text-slate-600 flex items-center space-x-1 mt-0.5">
-                          <Building2 className="w-3.5 h-3.5 stroke-[2]" />
-                          <span>{job.company}</span>
-                          <span>•</span>
-                          <span>Exp: {job.min_experience_years}+ yrs</span>
+                        <p className="text-[11px] font-bold text-slate-600 mt-0.5">
+                          {formatOpenPostingsLabel(job.open_postings, cityFilter || 'India / Global')}
+                          {typeof job.coverage_questions === 'number' && (
+                            <> • {job.coverage_questions} dataset Qs</>
+                          )}
                         </p>
                       </div>
-                      <span className="px-2 py-0.5 rounded bg-black text-[#FFE600] text-[10px] font-mono font-black">
-                        Pass {typeof job.pass_threshold === 'number' && job.pass_threshold <= 1.0 ? Math.round(job.pass_threshold * 100) : (job.pass_threshold || 65)}%
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!supported ? (
+                          <span className="px-2 py-0.5 rounded bg-slate-200 border border-black text-[10px] font-black uppercase">
+                            Coming Soon
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded bg-black text-[#FFE600] text-[10px] font-mono font-black">
+                            Ready
+                          </span>
+                        )}
+                      </div>
                     </div>
 
-                    {/* Skill Badges */}
-                    <div className="flex flex-wrap gap-1.5 mt-3">
-                      {job.required_skills?.slice(0, 5).map((skill) => (
-                        <span
-                          key={skill}
-                          className="px-2 py-0.5 bg-white border border-black rounded text-[10px] font-black uppercase text-black"
+                    <div className="flex flex-wrap items-center justify-between gap-2 mt-3">
+                      <div className="flex flex-wrap gap-1.5">
+                        {job.required_skills?.slice(0, 4).map((skill) => (
+                          <span
+                            key={skill}
+                            className="px-2 py-0.5 bg-white border border-black rounded text-[10px] font-black uppercase text-black"
+                          >
+                            {skill}
+                          </span>
+                        ))}
+                      </div>
+                      {job.is_role_family && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setDetailRoleId(job.id)
+                          }}
+                          className="px-2 py-0.5 bg-white hover:bg-[#FFE600] border border-black rounded text-[10px] font-black uppercase inline-flex items-center gap-1"
                         >
-                          {skill}
-                        </span>
-                      ))}
-                      {job.required_skills?.length > 5 && (
-                        <span className="text-[10px] font-bold text-slate-500 self-center">
-                          +{job.required_skills.length - 5} more
-                        </span>
+                          <BarChart3 className="w-3 h-3" /> Market Info
+                        </button>
                       )}
                     </div>
                   </div>
                 )
               })
             )}
+          </div>
+
+          {/* Required Source Attribution Footer */}
+          <div className="text-[10px] font-bold text-slate-600 border-t-2 border-black/10 pt-2 flex flex-wrap justify-between gap-1">
+            <span>
+              {marketMeta.sources.map((source, index) => (
+                <React.Fragment key={source}>
+                  {index ? ', ' : 'Sources · '}<MarketSource source={source} statistics />
+                </React.Fragment>
+              ))}
+            </span>
+            <span>
+              {marketMeta.data_as_of
+                ? `Updated ${new Date(marketMeta.data_as_of).toLocaleString()}`
+                : 'Counts reflect DB-indexed active postings only'}
+            </span>
           </div>
         </div>
 
@@ -176,7 +299,6 @@ export function RoleSelectStep({
               <h2 className="text-lg font-black text-black uppercase">Candidate Profile</h2>
             </div>
 
-            {/* Candidate Name Input */}
             <div className="space-y-1.5">
               <label className="text-xs font-black uppercase text-slate-700 flex items-center space-x-1">
                 <User className="w-3.5 h-3.5 stroke-[2.5]" />
@@ -191,7 +313,6 @@ export function RoleSelectStep({
               />
             </div>
 
-            {/* Resume Upload Drag & Drop Area */}
             <div className="space-y-1.5">
               <label className="text-xs font-black uppercase text-slate-700">Resume Document</label>
               <div
@@ -235,33 +356,35 @@ export function RoleSelectStep({
               </div>
             </div>
 
-            {/* Selected Role Summary */}
             {selectedJob && (
               <div className="p-3 bg-[#F4F0EA] border-2 border-black rounded-xl text-xs space-y-1">
                 <span className="font-black text-black uppercase text-[11px]">Selected Role:</span>
-                <p className="font-bold text-black">
-                  {selectedJob.title} at {selectedJob.company}
-                </p>
+                <p className="font-bold text-black">{selectedJob.title}</p>
+                {selectedUnsupported && (
+                  <p className="text-[11px] font-bold text-amber-900">
+                    Mock interview coming soon — we are expanding dataset coverage for this role.
+                  </p>
+                )}
               </div>
             )}
           </div>
 
-          {/* Validation / Screening Error Banner */}
           {error && (
-            <div className="p-3 bg-[#FEE2E2] border-2 border-black rounded-xl text-xs font-bold text-red-950 flex items-start space-x-2 shadow-[2px_2px_0px_0px_#000]">
+            <div role="alert" className="p-3 bg-[#FEE2E2] border-2 border-black rounded-xl text-xs font-bold text-red-950 flex items-start space-x-2 shadow-[2px_2px_0px_0px_#000]">
               <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5 stroke-[2.5]" />
               <span>{error}</span>
             </div>
           )}
 
-          {/* Submit Button */}
           <button
-            disabled={!selectedJob || !resumeFile || loading}
+            disabled={!selectedJob || selectedUnsupported || !resumeFile || loading}
             onClick={onSubmitScreening}
             className="w-full py-3.5 rounded-xl bg-[#FFE600] hover:bg-[#ffdf00] border-[3px] border-black font-black text-black text-xs uppercase shadow-[4px_4px_0px_0px_#000] hover:-translate-y-0.5 active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_#000] disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center justify-center space-x-2"
           >
             {loading ? (
-              <span>Analyzing Profile & Skills...</span>
+              <span>Analyzing Profile &amp; Skills...</span>
+            ) : selectedUnsupported ? (
+              <span>Mock Interview Coming Soon</span>
             ) : (
               <>
                 <span>Run Resume Screening Fit</span>
@@ -271,6 +394,27 @@ export function RoleSelectStep({
           </button>
         </div>
       </div>
+
+      {detailRoleId && (
+        <RoleDetailModal
+          roleFamilyId={detailRoleId}
+          city={cityFilter}
+          level={levelFilter}
+          onClose={() => setDetailRoleId(null)}
+          onTakeInterview={(detail) => {
+            onSelectJob({
+              ...detail,
+              title: detail.display_name,
+              company: cityFilter || 'India / Global Market',
+              required_skills: detail.skills_required || [],
+              preferred_skills: detail.skills_preferred || [],
+              pass_threshold: 0.65,
+              is_role_family: true,
+            })
+            setDetailRoleId(null)
+          }}
+        />
+      )}
     </div>
   )
 }

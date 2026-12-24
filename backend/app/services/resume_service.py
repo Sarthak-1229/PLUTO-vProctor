@@ -98,21 +98,28 @@ class ResumeService:
                 data = json.load(f)
                 self.taxonomy = data.get("skills", [])
 
+            # Pass 1: canonical names always win
             for s in self.taxonomy:
                 canonical = s["name"]
-                # Insert canonical
-                self.skill_trie.insert(canonical.lower())
-                self.canonical_skills[canonical.lower()] = canonical
+                key = canonical.lower()
+                self.skill_trie.insert(key)
+                self.canonical_skills[key] = canonical
 
-                # Insert aliases
+            # Pass 2: aliases fill unoccupied keys only
+            for s in self.taxonomy:
+                canonical = s["name"]
                 for alias in s.get("aliases", []):
-                    self.skill_trie.insert(alias.lower())
-                    self.canonical_skills[alias.lower()] = canonical
+                    key = alias.lower()
+                    self.skill_trie.insert(key)
+                    self.canonical_skills.setdefault(key, canonical)
 
-                # Insert keywords
+            # Pass 3: keywords fill unoccupied keys only (never overwrite canonical names or aliases)
+            for s in self.taxonomy:
+                canonical = s["name"]
                 for kw in s.get("keywords", []):
-                    self.skill_trie.insert(kw.lower())
-                    self.canonical_skills[kw.lower()] = canonical
+                    key = kw.lower()
+                    self.skill_trie.insert(key)
+                    self.canonical_skills.setdefault(key, canonical)
 
     def extract_text(self, file_bytes: bytes, filename: str) -> str:
         """Extract clean text from PDF, DOCX, or plain text bytes."""

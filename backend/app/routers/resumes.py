@@ -43,6 +43,27 @@ def list_my_resumes(
     return {"resumes": list_user_resumes(db, current_user.id)}
 
 
+async def _read_resume_upload_streaming(upload_file: UploadFile) -> bytes:
+    """Stream resume upload with free-disk guard, mid-stream size cap, and temp cleanup."""
+    from pathlib import Path
+    from backend.app.config import settings
+    from backend.app.services.storage_service import storage_service, stream_upload_to_tempfile
+
+    max_bytes = int(settings.MAX_RESUME_UPLOAD_BYTES)
+    storage_service.check_free_disk_for_upload(max_bytes)
+    suffix = Path(upload_file.filename or "resume.pdf").suffix.lower() or ".bin"
+    temp_path, _size = await stream_upload_to_tempfile(
+        upload_file,
+        max_bytes=max_bytes,
+        chunk_bytes=int(settings.UPLOAD_CHUNK_BYTES),
+        suffix=suffix,
+    )
+    try:
+        return temp_path.read_bytes()
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
 @router.post("/upload", status_code=201)
 async def upload_resume_to_library(
     request: Request,
@@ -52,7 +73,7 @@ async def upload_resume_to_library(
     db: Session = Depends(get_db),
 ):
     """Validate, privately store, and parse a candidate resume into the persistent library."""
-    file_bytes = await file.read()
+    file_bytes = await _read_resume_upload_streaming(file)
     return upload_and_parse_resume(
         db,
         user=current_user,
@@ -72,7 +93,7 @@ async def replace_my_active_resume(
     db: Session = Depends(get_db),
 ):
     """Validate, re-parse, and atomically replace the candidate's active resume and profile signals."""
-    file_bytes = await file.read()
+    file_bytes = await _read_resume_upload_streaming(file)
     return replace_active_resume(
         db,
         user=current_user,

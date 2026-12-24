@@ -37,6 +37,7 @@ def serialize_user(user: User) -> Dict[str, Any]:
         "role": user.role,
         "is_active": bool(user.is_active),
         "email_verified": bool(user.email_verified),
+        "must_change_password": bool(getattr(user, "must_change_password", False)),
         "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
         "created_at": user.created_at.isoformat() if user.created_at else None,
     }

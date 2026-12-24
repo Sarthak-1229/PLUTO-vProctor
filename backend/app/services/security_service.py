@@ -167,33 +167,110 @@ def decode_access_token(token: str) -> Dict[str, Any]:
     return payload
 
 
-def enforce_rate_limit(bucket: str, limit: int, window_seconds: int) -> None:
-    """In-memory sliding-window rate limiter raising HTTP 429 on burst abuse."""
-    now = time.monotonic()
-    cutoff = now - float(window_seconds)
-    with _RATE_LOCK:
-        if len(_RATE_BUCKETS) > 500:
-            stale_keys = [k for k, q in _RATE_BUCKETS.items() if not q or q[-1] < cutoff]
-            for k in stale_keys:
-                _RATE_BUCKETS.pop(k, None)
-        dq = _RATE_BUCKETS[bucket]
-        while dq and dq[0] < cutoff:
-            dq.popleft()
-        if len(dq) >= limit:
-            retry_after = max(1, int(dq[0] + window_seconds - now))
-            raise AppError(
-                status_code=429,
-                code="rate_limited",
-                message="Too many requests. Please try again later.",
-                headers={"Retry-After": str(retry_after)},
+class RateLimiterBackend:
+    """Abstract interface allowing seamless swap from in-memory to Redis or Postgres."""
+
+    def check(self, bucket: str, limit: int, window_seconds: int) -> None:
+        raise NotImplementedError
+
+    def reset(self) -> None:
+        raise NotImplementedError
+
+
+class InMemoryRateLimiter(RateLimiterBackend):
+    """Process-local sliding-window rate limiter (default for single-instance/dev)."""
+
+    def __init__(self) -> None:
+        self._lock = _RATE_LOCK
+        self._buckets = _RATE_BUCKETS
+
+    def check(self, bucket: str, limit: int, window_seconds: int) -> None:
+        now = time.monotonic()
+        cutoff = now - float(window_seconds)
+        with self._lock:
+            if len(self._buckets) > 500:
+                stale_keys = [k for k, q in self._buckets.items() if not q or q[-1] < cutoff]
+                for k in stale_keys:
+                    self._buckets.pop(k, None)
+            dq = self._buckets[bucket]
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            if len(dq) >= limit:
+                retry_after = max(1, int(dq[0] + window_seconds - now))
+                raise AppError(
+                    status_code=429,
+                    code="rate_limited",
+                    message="Too many requests. Please try again later.",
+                    headers={"Retry-After": str(retry_after)},
+                )
+            dq.append(now)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+
+
+class ExternalRateLimiterStub(RateLimiterBackend):
+    """Explicit placeholder for Redis/Postgres rate limiters wired in P1/P4."""
+
+    def __init__(self, backend_name: str, fallback: RateLimiterBackend) -> None:
+        self.backend_name = backend_name
+        self._fallback = fallback
+        self._warned = False
+
+    def check(self, bucket: str, limit: int, window_seconds: int) -> None:
+        if not self._warned:
+            logger.warning(
+                "RATE_LIMIT_BACKEND=%s is not yet wired to external store; falling back to in-memory limiter.",
+                self.backend_name,
             )
-        dq.append(now)
+            self._warned = True
+        self._fallback.check(bucket, limit, window_seconds)
+
+    def reset(self) -> None:
+        self._fallback.reset()
+
+
+_IN_MEMORY_LIMITER = InMemoryRateLimiter()
+_ACTIVE_LIMITER: Optional[RateLimiterBackend] = None
+
+
+def get_rate_limiter() -> RateLimiterBackend:
+    """Return configured rate-limiter backend (memory | redis | postgres)."""
+    global _ACTIVE_LIMITER
+    backend_name = (getattr(settings, "RATE_LIMIT_BACKEND", "memory") or "memory").strip().lower()
+    if backend_name == "memory":
+        return _IN_MEMORY_LIMITER
+    if _ACTIVE_LIMITER is None or getattr(_ACTIVE_LIMITER, "backend_name", None) != backend_name:
+        _ACTIVE_LIMITER = ExternalRateLimiterStub(backend_name, _IN_MEMORY_LIMITER)
+    return _ACTIVE_LIMITER
+
+
+def enforce_rate_limit(bucket: str, limit: int, window_seconds: int) -> None:
+    """Sliding-window rate limiter raising HTTP 429 on burst abuse."""
+    get_rate_limiter().check(bucket, limit, window_seconds)
+
+
+def enforce_ip_and_account_rate_limit(
+    prefix: str,
+    *,
+    ip: str,
+    account: Optional[str] = None,
+    ip_limit: int = 20,
+    account_limit: int = 10,
+    window_seconds: int = 300,
+) -> None:
+    """Apply both IP-level and account-level rate limits for auth-sensitive endpoints."""
+    limiter = get_rate_limiter()
+    limiter.check(f"{prefix}:ip:{ip}", limit=ip_limit, window_seconds=window_seconds)
+    if account:
+        limiter.check(f"{prefix}:acct:{normalize_email(account)}", limit=account_limit, window_seconds=window_seconds)
 
 
 def reset_rate_limits() -> None:
     """Clear rate limiter buckets cleanly for isolated test execution."""
-    with _RATE_LOCK:
-        _RATE_BUCKETS.clear()
+    get_rate_limiter().reset()
+    _IN_MEMORY_LIMITER.reset()
 
 
 def set_test_token_sink(sink: Optional[Callable[[Dict[str, Any]], None]]) -> None:

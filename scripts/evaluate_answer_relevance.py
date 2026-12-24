@@ -4,7 +4,7 @@ Implements Section 2B.4 Item 3 of docs/spec/2B-dataset.md:
 Features: MiniLM cosine, TF-IDF cosine, keyword recall, length ratio, BM25.
 Models: Logistic Regression vs Gradient Boosting.
 Reports: Accuracy, Precision, Recall, F1, ROC-AUC on test split.
-Saves: backend/app/data/processed/models/answer_relevance_model.joblib
+Use --save-candidate to write a separate offline candidate. The active model stays unchanged.
 """
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from sklearn.ensemble import GradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
-    classification_report,
     f1_score,
     precision_score,
     recall_score,
@@ -38,41 +37,57 @@ from backend.app.config import settings
 QUESTIONS_JSON = settings.PROCESSED_DATA_DIR / "questions.json"
 MODELS_DIR = settings.PROCESSED_DATA_DIR / "models"
 MODEL_OUT = MODELS_DIR / "answer_relevance_model.joblib"
+CANDIDATE_OUT = MODELS_DIR / "answer_relevance_model.candidate.joblib"
+
+
+def score_bm25_against_reference(candidate_text: str, reference_text: str) -> float:
+    """Match AnswerEvaluationService._score_bm25_against_reference exactly."""
+    if not candidate_text or not reference_text:
+        return 0.0
+    try:
+        ref_bm25 = BM25().fit([reference_text])
+        return float(ref_bm25.score(candidate_text, 0))
+    except Exception:
+        return 0.0
 
 
 def extract_pair_features(
     q_text: str,
     a_text: str,
+    ref_text: str,
     exp_keywords: List[str],
     tfidf_vec: TFIDFVectorizer,
-    bm25: BM25,
     q_emb: np.ndarray,
     a_emb: np.ndarray,
 ) -> List[float]:
-    """Compute 5 dense multimodal features between question/expected and candidate answer."""
-    # 1. MiniLM embedding cosine
+    """Compute 5 dense multimodal features matching inference in AnswerEvaluationService."""
+    # 1. MiniLM embedding cosine (candidate answer vs reference answer)
     emb_sim = float(np.dot(q_emb, a_emb) / (np.linalg.norm(q_emb) * np.linalg.norm(a_emb) + 1e-9))
 
-    # 2. TF-IDF cosine
+    # 2. TF-IDF cosine (question vs candidate answer)
     qv = tfidf_vec.transform(q_text)
     av = tfidf_vec.transform(a_text)
     tfidf_sim = float(cosine_similarity(qv, av))
 
-    # 3. Keyword recall (fraction of expected keywords found in answer)
+    # Match inference on multiword concepts, minor spelling errors and empty keyword lists.
+    from backend.app.algorithms.edit_distance import levenshtein
     a_tokens = set(tokenize(a_text))
-    if exp_keywords:
-        kw_hits = sum(1 for kw in exp_keywords if any(t in a_tokens for t in tokenize(kw)))
-        kw_recall = kw_hits / float(len(exp_keywords))
-    else:
-        kw_recall = 0.5
+    def keyword_match(raw: str) -> bool:
+        kw = raw.strip().lower()
+        if not kw:
+            return False
+        if " " in kw:
+            return kw in a_text.lower() or all(token in a_tokens for token in kw.split())
+        return any(token == kw or (len(token) > 3 and levenshtein(token, kw) <= 1) for token in a_tokens)
+    kw_recall = sum(keyword_match(kw) for kw in exp_keywords) / max(1, len(exp_keywords))
 
     # 4. Answer length ratio (min/max of words)
     q_len = max(1, len(q_text.split()))
     a_len = max(1, len(a_text.split()))
     len_ratio = min(q_len, a_len) / float(max(q_len, a_len))
 
-    # 5. BM25 score
-    bm25_val = float(bm25.score(q_text, 0))  # relative score
+    # 5. BM25 score against THIS question's reference answer (BE-4 fixed!)
+    bm25_val = score_bm25_against_reference(a_text, ref_text)
 
     return [emb_sim, tfidf_sim, kw_recall, len_ratio, bm25_val]
 
@@ -80,20 +95,14 @@ def extract_pair_features(
 def build_dataset_split(
     q_list: List[Dict[str, Any]],
     tfidf_vec: TFIDFVectorizer,
-    bm25: BM25,
     st_model,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Create positive and hard-negative pairs from a question split."""
+    """Create positive, partial-positive, and hard-negative pairs from a question split."""
     random.seed(42)
-    # Pre-encode all queries and answers
-    q_texts = [q["question"] for q in q_list]
     a_texts = [q["answer"] for q in q_list]
-
-    q_embs = st_model.encode(q_texts, normalize_embeddings=True, show_progress_bar=False)
     a_embs = st_model.encode(a_texts, normalize_embeddings=True, show_progress_bar=False)
 
-    # Group questions by cluster or domain for hard-negative sampling
-    domain_groups = {}
+    domain_groups: Dict[str, List[int]] = {}
     for i, q in enumerate(q_list):
         dom = q.get("domain", "General")
         domain_groups.setdefault(dom, []).append(i)
@@ -102,13 +111,26 @@ def build_dataset_split(
     y = []
 
     for i, q in enumerate(q_list):
-        # Positive pair (label = 1)
+        ref_ans = q["answer"]
+        # Positive pair (label = 1): full reference answer
         feat_pos = extract_pair_features(
-            q["question"], q["answer"], q.get("expected_keywords", []),
-            tfidf_vec, bm25, q_embs[i], a_embs[i]
+            q["question"], ref_ans, ref_ans, q.get("expected_keywords", []),
+            tfidf_vec, a_embs[i], a_embs[i],
         )
         X.append(feat_pos)
         y.append(1)
+
+        # Partial positive (label = 1): first half of reference answer (reduces overfitting to exact match)
+        words = ref_ans.split()
+        if len(words) >= 10:
+            partial_text = " ".join(words[: max(6, len(words) // 2)])
+            p_emb = st_model.encode([partial_text], normalize_embeddings=True, show_progress_bar=False)[0]
+            feat_part = extract_pair_features(
+                q["question"], partial_text, ref_ans, q.get("expected_keywords", []),
+                tfidf_vec, a_embs[i], p_emb,
+            )
+            X.append(feat_part)
+            y.append(1)
 
         # Hard negative pair from same domain (label = 0)
         dom = q.get("domain", "General")
@@ -117,8 +139,8 @@ def build_dataset_split(
         neg_idx = random.choice(candidates) if candidates else random.choice([idx for idx in range(len(q_list)) if idx != i])
 
         feat_neg = extract_pair_features(
-            q["question"], q_list[neg_idx]["answer"], q.get("expected_keywords", []),
-            tfidf_vec, bm25, q_embs[i], a_embs[neg_idx]
+            q["question"], q_list[neg_idx]["answer"], ref_ans, q.get("expected_keywords", []),
+            tfidf_vec, a_embs[i], a_embs[neg_idx],
         )
         X.append(feat_neg)
         y.append(0)
@@ -127,8 +149,14 @@ def build_dataset_split(
 
 
 def main():
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--save-candidate", action="store_true", help="Write candidate model without overwriting legacy .joblib")
+    args = parser.parse_args()
+
     print("=" * 80)
-    print(f"{'PLUTO vProctor: Answer Relevance Classifier Evaluation':^80}")
+    print(f"{'PLUTO vProctor: Answer Relevance Classifier Evaluation (BE-4 Fixed BM25)':^80}")
     print("=" * 80)
 
     with open(QUESTIONS_JSON, "r", encoding="utf-8") as f:
@@ -140,71 +168,117 @@ def main():
 
     print(f"Data splits: Train={len(train_q)}, Val={len(val_q)}, Test={len(test_q)}")
 
-    # Fit TF-IDF and BM25 on TRAIN split only
+    # Fit TF-IDF on TRAIN split only
     train_corpus = [q["answer"] for q in train_q]
     tfidf_vec = TFIDFVectorizer()
     tfidf_vec.fit(train_corpus)
-
-    bm25 = BM25()
-    bm25.fit(train_corpus)
 
     from sentence_transformers import SentenceTransformer
     st_model = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
 
     print("\nExtracting multimodal features on train split (with hard negatives)...")
-    X_train, y_train = build_dataset_split(train_q, tfidf_vec, bm25, st_model)
+    X_train, y_train = build_dataset_split(train_q, tfidf_vec, st_model)
     print(f"Generated train feature matrix: {X_train.shape}")
 
     print("Extracting multimodal features on val split...")
-    X_val, y_val = build_dataset_split(val_q, tfidf_vec, bm25, st_model)
+    X_val, y_val = build_dataset_split(val_q, tfidf_vec, st_model)
 
-    print("Extracting multimodal features on strictly held-out test split...")
-    X_test, y_test = build_dataset_split(test_q, tfidf_vec, bm25, st_model)
-
-    # 1. Fit Logistic Regression
+    # Fit candidates strictly on TRAIN
     lr = LogisticRegression(C=2.0, max_iter=300, random_state=42)
     lr.fit(X_train, y_train)
-
-    # 2. Fit Gradient Boosting baseline
     gb = GradientBoostingClassifier(n_estimators=100, learning_rate=0.1, max_depth=3, random_state=42)
     gb.fit(X_train, y_train)
 
-    # Evaluate on Test split
-    models = [("Logistic Regression", lr), ("Gradient Boosting", gb)]
+    # Select best on VAL only
+    val_scores = []
+    print("\nVAL Split Selection:")
+    for name, m in [("Logistic Regression", lr), ("Gradient Boosting", gb)]:
+        vp = m.predict(X_val)
+        vprob = m.predict_proba(X_val)[:, 1]
+        vf1 = f1_score(y_val, vp)
+        vauc = roc_auc_score(y_val, vprob)
+        print(f"  {name:<22} | Val Acc={accuracy_score(y_val, vp)*100:.1f}% | Val F1={vf1*100:.1f}% | Val AUC={vauc:.3f}")
+        val_scores.append((vauc, vf1, name, m))
 
+    val_scores.sort(reverse=True)
+    # Prefer interpretable LogisticRegression unless GB wins clearly on Val AUC
+    selected_name, selected_model = "Logistic Regression", lr
+    if val_scores[0][2] == "Gradient Boosting" and (val_scores[0][0] - roc_auc_score(y_val, lr.predict_proba(X_val)[:, 1])) > 0.015:
+        selected_name, selected_model = val_scores[0][2], val_scores[0][3]
+    print(f"Selected on VAL: {selected_name}")
+    if hasattr(selected_model, "coef_"):
+        print(f"Candidate coefs: {selected_model.coef_}, intercept: {selected_model.intercept_}")
+
+    print("Extracting multimodal features on strictly held-out test split...")
+    X_test, y_test = build_dataset_split(test_q, tfidf_vec, st_model)
+
+    # Compare legacy model (with legacy 0.0 BM25 slot vs raw BM25) if present
+    if MODEL_OUT.exists():
+        legacy = joblib.load(MODEL_OUT)
+        print(f"\nLegacy model coefs: {getattr(legacy, 'coef_', None)}, intercept: {getattr(legacy, 'intercept_', None)}")
+        X_test_legacy0 = X_test.copy()
+        X_test_legacy0[:, 4] = 0.0
+        p0 = legacy.predict(X_test_legacy0)
+        pr0 = legacy.predict_proba(X_test_legacy0)[:, 1]
+        print(f"Legacy (BM25=0.0 slot)   | Acc={accuracy_score(y_test, p0)*100:.1f}% | F1={f1_score(y_test, p0)*100:.1f}% | AUC={roc_auc_score(y_test, pr0):.3f}")
+
+    # Only the validation winner is evaluated against the legacy baseline.
     print("\n" + "-" * 80)
-    header = f"{'Model':<24} | {'Accuracy':<10} | {'Precision':<10} | {'Recall':<10} | {'F1-Score':<10} | {'ROC-AUC':<10}"
+    header = f"{'Model (TEST)':<24} | {'Accuracy':<10} | {'Precision':<10} | {'Recall':<10} | {'F1-Score':<10} | {'ROC-AUC':<10}"
     print(header)
     print("-" * 80)
-
-    for name, m in models:
+    for name, m in [(selected_name, selected_model)]:
         preds = m.predict(X_test)
         probs = m.predict_proba(X_test)[:, 1]
-
-        acc = accuracy_score(y_test, preds) * 100
-        prec = precision_score(y_test, preds) * 100
-        rec = recall_score(y_test, preds) * 100
-        f1 = f1_score(y_test, preds) * 100
-        auc = roc_auc_score(y_test, probs)
-
-        print(f"{name:<24} | {acc:<9.1f}% | {prec:<9.1f}% | {rec:<9.1f}% | {f1:<9.1f}% | {auc:<10.3f}")
-
+        print(
+            f"{name:<24} | {accuracy_score(y_test, preds)*100:<9.1f}% | "
+            f"{precision_score(y_test, preds)*100:<9.1f}% | {recall_score(y_test, preds)*100:<9.1f}% | "
+            f"{f1_score(y_test, preds)*100:<9.1f}% | {roc_auc_score(y_test, probs):<10.3f}"
+        )
     print("-" * 80)
 
-    # Save best model to disk
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    joblib.dump(lr, MODEL_OUT)
-    print(f"\nSaved answer relevance model to {MODEL_OUT}")
+    # Answer-score ordering sanity check (Reference > Partial > Vague > Off-topic >= Empty)
+    sample_q = val_q[0]
+    ref_text = sample_q["answer"]
+    ref_words = ref_text.split()
+    samples = [
+        ("Reference", ref_text),
+        ("Partial", " ".join(ref_words[: max(6, len(ref_words) // 2)])),
+        ("Vague", "It is generally a good practice used in systems to improve quality and performance."),
+        ("Off-topic", "To bake a chocolate cake you need flour, sugar, eggs, butter, and an oven at 180 degrees."),
+        ("Empty", ""),
+    ]
+    ref_emb = st_model.encode([ref_text], normalize_embeddings=True, show_progress_bar=False)[0]
+    print("\nOrdering Test (score = P(relevant) * 100):")
+    ordered_scores = {}
+    for label, txt in samples:
+        if not txt.strip():
+            sc = 0.0
+        else:
+            t_emb = st_model.encode([txt], normalize_embeddings=True, show_progress_bar=False)[0]
+            fvec = [extract_pair_features(sample_q["question"], txt, ref_text, sample_q.get("expected_keywords", []), tfidf_vec, ref_emb, t_emb)]
+            sc = float(selected_model.predict_proba(fvec)[0][1] * 100.0)
+        ordered_scores[label] = round(sc, 2)
+        print(f"  {label:<10}: {sc:6.2f}")
+    ok_order = (
+        ordered_scores["Reference"] > ordered_scores["Partial"]
+        and ordered_scores["Partial"] > ordered_scores["Vague"]
+        and ordered_scores["Vague"] > ordered_scores["Off-topic"]
+        and ordered_scores["Off-topic"] >= ordered_scores["Empty"]
+    )
+    print(f"Ordering Check PASSED: {ok_order}")
 
-    # Print Confusion Matrix for best model
+    if args.save_candidate:
+        MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        if CANDIDATE_OUT.exists():
+            raise FileExistsError("Existing candidate preserved. Review it before saving another.")
+        joblib.dump(selected_model, CANDIDATE_OUT)
+        print(f"Saved candidate model to {CANDIDATE_OUT}")
+
     from sklearn.metrics import confusion_matrix
-    cm = confusion_matrix(y_test, lr.predict(X_test))
-    print("\nTest Confusion Matrix (Logistic Regression):")
-    print(f"  True Negatives (Correct Hard-Neg Rejections): {cm[0, 0]}")
-    print(f"  False Positives (Irrelevant accepted):        {cm[0, 1]}")
-    print(f"  False Negatives (True answer missed):         {cm[1, 0]}")
-    print(f"  True Positives (Correctly identified answer): {cm[1, 1]}")
-
+    cm = confusion_matrix(y_test, selected_model.predict(X_test))
+    print(f"\nTest Confusion Matrix ({selected_name}):")
+    print(f"  TN={cm[0, 0]}, FP={cm[0, 1]}, FN={cm[1, 0]}, TP={cm[1, 1]}")
     print("\nAnswer relevance evaluation completed successfully.")
 
 

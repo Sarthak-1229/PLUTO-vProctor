@@ -21,6 +21,9 @@ for _sub in ("resumes", "recordings", "audio", "reports"):
 
 os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB_PATH.as_posix()}"
 os.environ["STORAGE_DIR"] = str(_TEST_STORAGE_DIR)
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+if Path.home().joinpath(".cache", "huggingface", "hub").exists():
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 from backend.app.config import settings  # noqa: E402
 from backend.app.db.database import Base, SessionLocal, engine  # noqa: E402
@@ -57,6 +60,8 @@ def _seed_reference_catalog() -> None:
                 db.bulk_save_objects(objects)
 
         db.commit()
+        from backend.app.services.market_service import sync_role_families_from_disk
+        sync_role_families_from_disk(db)
     finally:
         db.close()
 

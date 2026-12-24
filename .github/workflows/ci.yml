@@ -38,6 +38,10 @@ jobs:
         run: |
           python backend/scripts/evaluate_fixtures.py --gate-check
 
+      - name: Worker ML/Media Import Smoke Test (Amendment 6)
+        run: |
+          python -c "import av, cv2, mediapipe, sklearn, faster_whisper; print('WORKER_IMPORTS_OK')"
+
   postgres-migration-gate:
     name: Fresh PostgreSQL Alembic Migration Gate
     runs-on: ubuntu-latest
@@ -71,16 +75,21 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
-      - name: Run Alembic Upgrade on Fresh PostgreSQL Database
+      - name: Run Alembic Upgrade, Downgrade & Migration Script Check on Fresh PostgreSQL 16
         env:
           DATABASE_URL: postgresql://pluto_user:pluto_password@localhost:5432/pluto_db
           ALEMBIC_DATABASE_URL: postgresql://pluto_user:pluto_password@localhost:5432/pluto_db
           TEST_POSTGRES_URL: postgresql://pluto_user:pluto_password@localhost:5432/pluto_db
         run: |
-          python -m pytest backend/tests/test_migrations.py -v
-          alembic check
+          python -m pytest backend/tests/test_migrations.py backend/tests/test_p1_database.py -v
           alembic upgrade head
           alembic check
+
+      - name: Run Full Backend Pytest Suite (with PostgreSQL 16 env)
+        env:
+          TEST_POSTGRES_URL: postgresql://pluto_user:pluto_password@localhost:5432/pluto_db
+        run: |
+          python -m pytest backend/tests/ -q --tb=short
 
   frontend-build-gate:
     name: Frontend Lint, Unit Tests & Build Gate

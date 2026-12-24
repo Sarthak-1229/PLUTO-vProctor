@@ -12,8 +12,9 @@ from sqlalchemy.orm import Session
 
 from backend.app.config import settings
 from backend.app.core.errors import AppError
-from backend.app.db.models import InterviewSession, Job, Resume, ResumeProfile, User
+from backend.app.db.models import InterviewSession, Resume, ResumeProfile, User
 from backend.app.services.authorization import enforce_resume_ownership
+from backend.app.services.interview_roles import resolve_interview_role
 from backend.app.services.resume_service import resume_service
 from backend.app.services.security_service import record_audit_event, utcnow_naive
 
@@ -539,9 +540,7 @@ def create_interview_session_from_saved_resume(
     """Start a job screening + interview session directly from a candidate's saved/edited resume."""
     res = enforce_resume_ownership(db.query(Resume).filter(Resume.id == resume_id).first(), user)
     rp = db.query(ResumeProfile).filter(ResumeProfile.resume_id == res.id).first()
-    job = db.query(Job).filter(Job.id == job_id).first()
-    if job is None:
-        raise AppError(status_code=404, code="job_not_found", message=f"Job '{job_id}' not found.")
+    family, job = resolve_interview_role(db, job_id)
 
     effective = _effective_resume_data(rp) if rp else {"candidate_name": user.full_name, "skills": [], "experience_years": 0.0, "education": {}}
     parsed_for_fit = {
@@ -562,10 +561,15 @@ def create_interview_session_from_saved_resume(
     raw_fit = screening.get("fit_score", 0.0)
     fit_score_val = round(raw_fit * 100, 1) if raw_fit <= 1.0 else round(raw_fit, 1)
 
+    # Enforce daily per-user interview cap (IST midnight reset; admin/super_admin/allowlist exempt)
+    from backend.app.services.interview_cap import enforce_daily_interview_cap
+    enforce_daily_interview_cap(db, user)
+
     session_id = f"sess_{uuid.uuid4().hex[:12]}"
     session_obj = InterviewSession(
         id=session_id,
         job_id=job.id,
+        role_family_id=family.id,
         candidate_user_id=user.id,
         candidate_name=parsed_for_fit["candidate_name"],
         resume_filename=res.original_filename,
@@ -584,7 +588,8 @@ def create_interview_session_from_saved_resume(
     missing = screening.get("missing_required_skills", screening.get("missing_skills", []))
     return {
         "session_id": session_id,
-        "job_id": job.id,
+        "job_id": family.id,
+        "role_family_id": family.id,
         "job_title": job.title,
         "company": job.company,
         "candidate_name": parsed_for_fit["candidate_name"],

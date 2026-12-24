@@ -22,8 +22,17 @@ from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger("pluto.job_queue")
 
-# Global GPU lock ensuring single model allocation on local 6 GB VRAM GPUs
-_GPU_LOCK = threading.Lock()
+# Global GPU lock ensuring single model allocation on local 6 GB VRAM GPUs.
+# Fix BE-2: NEVER hold a synchronous threading.Lock across an `await`!
+# Use an asyncio.Lock scoped strictly to local GPU mode.
+_LOCAL_GPU_ASYNC_LOCK: Optional[asyncio.Lock] = None
+
+
+def _get_local_gpu_lock() -> asyncio.Lock:
+    global _LOCAL_GPU_ASYNC_LOCK
+    if _LOCAL_GPU_ASYNC_LOCK is None:
+        _LOCAL_GPU_ASYNC_LOCK = asyncio.Lock()
+    return _LOCAL_GPU_ASYNC_LOCK
 
 
 class JobStatus(str, Enum):
@@ -187,18 +196,26 @@ class JobQueue:
                 await asyncio.sleep(1)
 
     async def _execute_job(self, job: JobRecord):
-        """Execute job under GPU lock with retries."""
+        """Execute job with retries (BE-2 fixed: asyncio.Lock only in local GPU mode, never threading.Lock across await)."""
         job.status = JobStatus.RUNNING
         job.started_at = time.time()
         job.stage = "Starting Analysis Pipelines"
 
+        from backend.app.config import settings
         from backend.app.services.analysis_service import analysis_service
+
+        is_local_inline = (getattr(settings, "PROCESSING_MODE", "inline") == "inline") and not bool(
+            getattr(settings, "LLM_ENDPOINT", "")
+        )
 
         for attempt in range(job.max_retries + 1):
             try:
-                # Synchronize under GPU lock
-                with _GPU_LOCK:
-                    logger.info(f"Executing job {job.job_id} (attempt {attempt + 1})")
+                if is_local_inline:
+                    async with _get_local_gpu_lock():
+                        logger.info(f"Executing local GPU job {job.job_id} (attempt {attempt + 1})")
+                        result = await analysis_service.run_analysis(job.session_id)
+                else:
+                    logger.info(f"Executing job {job.job_id} concurrently (attempt {attempt + 1})")
                     result = await analysis_service.run_analysis(job.session_id)
 
                 job.status = JobStatus.COMPLETED

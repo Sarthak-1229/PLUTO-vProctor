@@ -48,6 +48,47 @@ class StartInterviewRequest(BaseModel):
     preset_name: Optional[str] = "strict"
 
 
+class StartForRoleRequest(BaseModel):
+    role_family_id: str = Field(..., min_length=1, max_length=64)
+    candidate_name: Optional[str] = Field(default=None, max_length=128)
+
+
+@router.post("/start-for-role", response_model=Dict[str, Any])
+def start_session_for_role(
+    req: StartForRoleRequest,
+    current_user: Optional[User] = Depends(get_user_when_auth_enabled),
+    db: Session = Depends(get_db),
+):
+    """Create a new interview session targeting a real role_family_id (rejects unsupported roles)."""
+    import uuid
+    from backend.app.services.interview_roles import resolve_interview_role
+    from backend.app.services.interview_cap import enforce_daily_interview_cap
+
+    fam, backing_job = resolve_interview_role(db, req.role_family_id)
+    enforce_daily_interview_cap(db, current_user)
+
+    session_id = f"sess_{uuid.uuid4().hex[:12]}"
+    sess = InterviewSession(
+        id=session_id,
+        job_id=backing_job.id,
+        role_family_id=fam.id,
+        candidate_user_id=current_user.id if current_user else None,
+        candidate_name=(req.candidate_name or (current_user.full_name if current_user else "Candidate")).strip() or "Candidate",
+        interview_status="CREATED",
+        screening_status="PENDING",
+    )
+    db.add(sess)
+    db.commit()
+    return {
+        "session_id": sess.id,
+        "role_family_id": fam.id,
+        "role_title": fam.display_name,
+        "question_domains": fam.question_domains_json or [],
+        "coverage_questions": fam.coverage_questions,
+        "status": sess.interview_status,
+    }
+
+
 @router.get("/config/gaze", response_model=Dict[str, Any])
 def get_gaze_config():
     """Return active presets and thresholds from gaze.json."""
@@ -193,7 +234,9 @@ async def submit_question_answer(
     ref_ans = q_rel.answer if q_rel else ""
     exp_kw = q_rel.expected_keywords if q_rel else []
 
-    if sq.is_warmup:
+    if settings.PROCESSING_MODE == "worker":
+        eval_result = {"status": "pending"}
+    elif sq.is_warmup:
         from backend.app.services.report_service import score_warmup_intro
         eval_result = score_warmup_intro(clean_transcript)
     else:
@@ -255,39 +298,17 @@ def record_bulk_proctoring_events(
     return {"status": "success", "session_id": sid, "recorded_count": added}
 
 
-@router.post("/{sid}/recording", response_model=Dict[str, Any])
-async def upload_recording(
-    sid: str,
-    file: UploadFile = File(...),
-    current_user: Optional[User] = Depends(get_user_when_auth_enabled),
-    db: Session = Depends(get_db),
-):
-    """Upload recorded interview session video (webm format)."""
-    session = enforce_session_access(
-        db.query(InterviewSession).filter(InterviewSession.id == sid).first(),
-        current_user,
-    )
+class FinalizeRecordingRequest(BaseModel):
+    total_parts: int = Field(..., ge=1, le=64)
 
-    storage_dir = settings.STORAGE_DIR / "recordings"
-    storage_dir.mkdir(parents=True, exist_ok=True)
 
-    filename = f"{sid}_interview.webm"
-    file_path = storage_dir / filename
-
-    MAX_VIDEO_SIZE = 500 * 1024 * 1024  # 500 MB limit
-    content = await file.read()
-    if not content:
-        raise HTTPException(status_code=400, detail="Uploaded recording file is empty.")
-    if len(content) > MAX_VIDEO_SIZE:
-        raise HTTPException(status_code=413, detail=f"Recording exceeds maximum permitted size of {MAX_VIDEO_SIZE // (1024*1024)} MB.")
-
-    # MIME magic-byte verification: WebM/Matroska (EBML 0x1A45DFA3), MP4 (ftyp), Ogg (OggS), WAV/AVI (RIFF)
-    head = content[:64]
+def _validate_media_magic(head: bytes) -> None:
+    """Validate media magic bytes on the first streamed chunk."""
     is_valid_media = (
-        content.startswith(b"\x1a\x45\xdf\xa3")
+        head.startswith(b"\x1a\x45\xdf\xa3")
         or b"ftyp" in head[:32]
-        or content.startswith(b"OggS")
-        or content.startswith(b"RIFF")
+        or head.startswith(b"OggS")
+        or head.startswith(b"RIFF")
         or b"matroska" in head.lower()
     )
     if not is_valid_media:
@@ -296,8 +317,37 @@ async def upload_recording(
             detail="Unsupported or invalid recording media format. Expected WebM/Matroska, MP4, Ogg, or RIFF audio/video.",
         )
 
-    from backend.app.services.storage_service import storage_service
-    storage_service.save_file("recordings", filename, content)
+
+@router.post("/{sid}/recording", response_model=Dict[str, Any])
+async def upload_recording(
+    sid: str,
+    file: UploadFile = File(...),
+    current_user: Optional[User] = Depends(get_user_when_auth_enabled),
+    db: Session = Depends(get_db),
+):
+    """Stream recorded interview session video (webm format) with mid-stream size & magic-byte checks."""
+    from backend.app.services.storage_service import storage_service, stream_upload_to_tempfile
+
+    session = enforce_session_access(
+        db.query(InterviewSession).filter(InterviewSession.id == sid).first(),
+        current_user,
+    )
+
+    max_bytes = int(settings.MAX_VIDEO_UPLOAD_BYTES)
+    storage_service.check_free_disk_for_upload(max_bytes)
+
+    temp_path, total_bytes = await stream_upload_to_tempfile(
+        file,
+        max_bytes=max_bytes,
+        chunk_bytes=int(settings.UPLOAD_CHUNK_BYTES),
+        magic_validator=_validate_media_magic,
+        suffix=".webm",
+    )
+    filename = f"{sid}_interview.webm"
+    try:
+        storage_service.save_file_from_path("recordings", filename, temp_path, content_type="video/webm")
+    finally:
+        temp_path.unlink(missing_ok=True)
 
     session.video_filename = filename
     session.interview_status = "RECORDED"
@@ -307,7 +357,85 @@ async def upload_recording(
         "status": "success",
         "session_id": sid,
         "video_filename": filename,
-        "size_bytes": len(content),
+        "size_bytes": total_bytes,
+    }
+
+
+@router.put("/{sid}/recording/parts/{part_index}")
+async def upload_recording_part(
+    sid: str,
+    part_index: int,
+    file: UploadFile = File(...),
+    current_user: Optional[User] = Depends(get_user_when_auth_enabled),
+    db: Session = Depends(get_db),
+):
+    """Upload a single 5 MB recording chunk (supports resumable/retriable uploads)."""
+    from backend.app.services.storage_service import storage_service, stream_upload_to_tempfile
+
+    enforce_session_access(
+        db.query(InterviewSession).filter(InterviewSession.id == sid).first(),
+        current_user,
+    )
+    if part_index < 0 or part_index >= int(settings.MAX_UPLOAD_PARTS):
+        raise HTTPException(status_code=400, detail=f"Part index out of range (0..{int(settings.MAX_UPLOAD_PARTS) - 1}).")
+
+    max_part_bytes = int(settings.CHUNKED_PART_SIZE_BYTES) + 1024 * 1024  # allow small overhead on final boundary
+    storage_service.check_free_disk_for_upload(max_part_bytes)
+
+    validator = _validate_media_magic if part_index == 0 else None
+    temp_path, part_bytes = await stream_upload_to_tempfile(
+        file,
+        max_bytes=max_part_bytes,
+        chunk_bytes=int(settings.UPLOAD_CHUNK_BYTES),
+        magic_validator=validator,
+        suffix=".part",
+    )
+    try:
+        part_ref, size_bytes = storage_service.save_upload_part(sid, part_index, temp_path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+    return {
+        "status": "uploaded",
+        "session_id": sid,
+        "part_index": part_index,
+        "size_bytes": size_bytes,
+        "part_ref": part_ref,
+    }
+
+
+@router.post("/{sid}/recording/finalize")
+def finalize_recording_upload(
+    sid: str,
+    payload: FinalizeRecordingRequest,
+    current_user: Optional[User] = Depends(get_user_when_auth_enabled),
+    db: Session = Depends(get_db),
+):
+    """Verify contiguous uploaded parts, assemble final recording, clean up parts, and mark RECORDED."""
+    from backend.app.services.storage_service import storage_service
+
+    session = enforce_session_access(
+        db.query(InterviewSession).filter(InterviewSession.id == sid).first(),
+        current_user,
+    )
+    filename = f"{sid}_interview.webm"
+    _stored_ref, total_bytes = storage_service.assemble_upload_parts(
+        sid,
+        payload.total_parts,
+        filename,
+        content_type="video/webm",
+    )
+
+    session.video_filename = filename
+    session.interview_status = "RECORDED"
+    db.commit()
+
+    return {
+        "status": "success",
+        "session_id": sid,
+        "video_filename": filename,
+        "size_bytes": total_bytes,
+        "total_parts": payload.total_parts,
     }
 
 
@@ -350,19 +478,18 @@ def delete_session_data(
         current_user,
     )
 
-    # 1. Delete video recording from local disk & Zoho Stratus if present
+    # 1. Delete video recording + any uploaded parts/audio extracts across local disk & Zoho Stratus
+    from backend.app.services.storage_service import storage_service
     if session.video_filename:
         try:
-            from backend.app.services.storage_service import storage_service
             storage_service.delete_file("recordings", session.video_filename)
         except Exception:
             pass
-        file_path = settings.STORAGE_DIR / "recordings" / session.video_filename
-        if file_path.exists():
-            try:
-                file_path.unlink()
-            except Exception:
-                pass
+    for prefix in (f"recordings/{sid}", f"upload_parts/{sid}", f"audio/{sid}"):
+        try:
+            storage_service.delete_prefix(prefix)
+        except Exception:
+            pass
 
     # 2. Delete any extracted audio, chunks, or reports for this session
     for subfolder in ["audio", "recordings", "resumes", "reports"]:

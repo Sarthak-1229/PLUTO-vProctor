@@ -1,0 +1,53 @@
+# Dedicated CPU Processing Worker Image (Python 3.12)
+# Bakes Whisper model + MediaPipe face_landmarker.task at BUILD time so runtime makes zero downloads.
+FROM python:3.12-slim
+
+ARG WHISPER_MODEL_SIZE=base.en
+ARG FACE_LANDMARKER_URL=https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    libgl1 \
+    libglib2.0-0 \
+    curl \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd -g 1000 pluto && \
+    useradd -u 1000 -g pluto -m -s /bin/bash pluto
+
+WORKDIR /app
+
+COPY backend/requirements-worker.txt ./backend/requirements-worker.txt
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r ./backend/requirements-worker.txt
+
+# Copy application source + datasets (worker never serves frontend SPA)
+COPY backend/ ./backend/
+COPY datasets/ ./datasets/
+COPY scripts/export_minilm_onnx.py ./scripts/export_minilm_onnx.py
+COPY alembic.ini ./alembic.ini
+
+# Bake MediaPipe face_landmarker.task into image (no runtime download)
+RUN mkdir -p /app/backend/app/data /app/storage/recordings /app/storage/audio /app/storage/reports /app/.cache/huggingface && \
+    if [ ! -s /app/backend/app/data/face_landmarker.task ]; then \
+      curl -fsSL "${FACE_LANDMARKER_URL}" -o /app/backend/app/data/face_landmarker.task; \
+    fi && \
+    chown -R pluto:pluto /app
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app \
+    HF_HOME=/app/.cache/huggingface \
+    WHISPER_MODEL_SIZE=${WHISPER_MODEL_SIZE} \
+    PROCESSING_MODE=worker
+
+USER pluto
+
+# Bake faster-whisper model weights + official ONNX MiniLM into image cache as non-root user
+RUN python -c "from faster_whisper import WhisperModel; WhisperModel('${WHISPER_MODEL_SIZE}', device='cpu', compute_type='int8')" && \
+    python /app/scripts/export_minilm_onnx.py
+
+# Build-time smoke check: guarantees all heavy ML/media libraries import cleanly
+RUN python -c "import av, cv2, mediapipe, sklearn, faster_whisper, onnxruntime, tokenizers; print('WORKER_IMPORTS_OK')"
+
+CMD ["python", "-m", "backend.worker"]

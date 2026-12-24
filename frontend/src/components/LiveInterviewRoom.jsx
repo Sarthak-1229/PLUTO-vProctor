@@ -18,6 +18,7 @@ import {
   FileText,
 } from 'lucide-react'
 import { authFetch, getAccessToken } from '../utils/authClient'
+import { uploadRecordingChunked } from '../utils/chunkedUpload'
 
 export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate }) {
   const [snapshot, setSnapshot] = useState(null)
@@ -92,7 +93,11 @@ export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate
       }
     }
     try {
-      const rec = new MediaRecorder(localStreamRef.current, { mimeType })
+      const rec = new MediaRecorder(localStreamRef.current, {
+        mimeType,
+        videoBitsPerSecond: 1500000, // 1.5 Mbps => ~117 MB per 10 min (83 MB headroom under 200 MB cap)
+        audioBitsPerSecond: 64000,
+      })
       rec.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) {
           recordedChunksRef.current.push(e.data)
@@ -119,21 +124,26 @@ export function LiveInterviewRoom({ roomId, currentUser, onLeaveRoom, onNavigate
     if (recordedChunksRef.current.length === 0 || !activeSessionId) return
 
     const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' })
-    const fd = new FormData()
-    fd.append('file', blob, `${activeSessionId}_hosted.webm`)
 
     try {
-      setUploadStatus('Uploading interview recording...')
-      await authFetch(`/api/interview/${activeSessionId}/recording`, {
-        method: 'POST',
-        body: fd,
+      setUploadStatus('Uploading interview recording (chunked)...')
+      await uploadRecordingChunked({
+        sessionId: activeSessionId,
+        blob,
+        fetchFn: authFetch,
+        onProgress: ({ partIndex, totalParts, pct }) => {
+          setUploadStatus(`Uploading recording (${partIndex + 1}/${totalParts} parts, ${pct}%)...`)
+        },
       })
       setUploadStatus('Launching automated proctoring & scoring pipeline...')
-      await authFetch(`/api/analysis/${activeSessionId}/run`, { method: 'POST' })
-      setUploadStatus('Evaluation complete! Final report ready.')
+      const runRes = await authFetch(`/api/analysis/${activeSessionId}/run`, { method: 'POST' })
+      if (!runRes.ok) {
+        throw new Error(`Analysis start failed (HTTP ${runRes.status})`)
+      }
+      setUploadStatus('Evaluation queued! Report will appear shortly.')
     } catch (err) {
       console.warn('Recording upload or analysis error:', err)
-      setUploadStatus('Recording finalized.')
+      setUploadStatus(`Upload error: ${err?.message || 'please retry.'}`)
     }
   }
 

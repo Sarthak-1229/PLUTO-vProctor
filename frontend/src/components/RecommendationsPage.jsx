@@ -1,3 +1,4 @@
+import { MarketSource } from './MarketSource'
 import React, { useEffect, useState } from 'react'
 import {
   Compass,
@@ -38,7 +39,7 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
     }
   }
 
-  const loadLiveJobs = async (forceRefresh = false, qVal = liveQuery, srcVal = liveSource, modeVal = liveWorkMode) => {
+  const loadLiveJobs = async (qVal = liveQuery, srcVal = liveSource, modeVal = liveWorkMode) => {
     setLoadingLive(true)
     setError('')
     try {
@@ -46,13 +47,12 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
       if (qVal.trim()) params.set('q', qVal.trim())
       if (srcVal !== 'all') params.set('source', srcVal)
       if (modeVal !== 'all') params.set('work_mode', modeVal)
-      if (forceRefresh) params.set('refresh', 'true')
       const res = await authFetch(`/api/jobs/live?${params.toString()}`)
       const body = await res.json()
-      if (!res.ok) throw new Error(body.detail || 'Could not fetch live job postings.')
+      if (!res.ok) throw new Error(body.detail || 'Could not load postings.')
       setLiveData(body)
     } catch (err) {
-      setError(err.message || 'Live jobs fetch error.')
+      setError(err.message || 'Could not load postings.')
     } finally {
       setLoadingLive(false)
     }
@@ -60,7 +60,7 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
 
   useEffect(() => {
     loadRecommendations()
-    loadLiveJobs(false)
+    loadLiveJobs()
   }, [])
 
   return (
@@ -73,7 +73,7 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
               <span>Job Roles & Live Open Positions</span>
             </h1>
             <p className="text-xs font-bold text-slate-600">
-              Matched from your resume/profile plus live postings fetched from open public job APIs and India platform search links.
+              Explore roles matched to your profile and recent postings from stored job feeds.
             </p>
           </div>
           <div className="flex items-center space-x-2">
@@ -86,11 +86,11 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
             </button>
             <button
               type="button"
-              onClick={() => (activeTab === 'matched' ? loadRecommendations() : loadLiveJobs(true))}
+              onClick={() => (activeTab === 'matched' ? loadRecommendations() : loadLiveJobs())}
               className="px-3 py-2 rounded-xl bg-[#FFE600] border-2 border-black text-xs font-black uppercase flex items-center space-x-1 shadow-[2px_2px_0px_0px_#000]"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${(loading || loadingLive) ? 'animate-spin' : ''}`} />
-              <span>{activeTab === 'live' ? 'Refresh Live Jobs' : 'Refresh'}</span>
+              <span>{activeTab === 'live' ? 'Reload postings' : 'Refresh'}</span>
             </button>
           </div>
         </div>
@@ -115,7 +115,7 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
             }`}
           >
             <Globe className="w-3.5 h-3.5" />
-            <span>Live External Jobs ({liveData?.jobs?.length || 0})</span>
+            <span>Job postings{liveData ? ' (' + liveData.jobs.length + ')' : ''}</span>
           </button>
         </div>
 
@@ -210,8 +210,8 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
                   type="text"
                   value={liveQuery}
                   onChange={(e) => setLiveQuery(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && loadLiveJobs(false, liveQuery, liveSource, liveWorkMode)}
-                  placeholder="Search live roles, Python, SQL, Data Analyst..."
+                  onKeyDown={(e) => e.key === 'Enter' && loadLiveJobs(liveQuery, liveSource, liveWorkMode)}
+                  placeholder="Search postings, Python, SQL, Data Analyst..."
                   className="w-full pl-8 pr-3 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-bold outline-none"
                 />
               </div>
@@ -219,11 +219,13 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
                 value={liveSource}
                 onChange={(e) => {
                   setLiveSource(e.target.value)
-                  loadLiveJobs(false, liveQuery, e.target.value, liveWorkMode)
+                  loadLiveJobs(liveQuery, e.target.value, liveWorkMode)
                 }}
                 className="px-3 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-black uppercase outline-none"
               >
-                <option value="all">All Open APIs</option>
+                <option value="all">All sources</option>
+                <option value="adzuna">Adzuna</option>
+                <option value="jooble">Jooble</option>
                 <option value="arbeitnow">Arbeitnow</option>
                 <option value="remotive">Remotive</option>
                 <option value="jobicy">Jobicy</option>
@@ -233,7 +235,7 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
                 value={liveWorkMode}
                 onChange={(e) => {
                   setLiveWorkMode(e.target.value)
-                  loadLiveJobs(false, liveQuery, liveSource, e.target.value)
+                  loadLiveJobs(liveQuery, liveSource, e.target.value)
                 }}
                 className="px-3 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-black uppercase outline-none"
               >
@@ -244,7 +246,7 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
               </select>
               <button
                 type="button"
-                onClick={() => loadLiveJobs(false, liveQuery, liveSource, liveWorkMode)}
+                onClick={() => loadLiveJobs(liveQuery, liveSource, liveWorkMode)}
                 className="px-3.5 py-1.5 bg-black text-[#FFE600] border-2 border-black rounded-xl text-xs font-black uppercase"
               >
                 Filter
@@ -280,11 +282,19 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
               </div>
             )}
 
-            {loadingLive && <div className="p-6 text-xs font-black uppercase">Fetching live postings from open job APIs...</div>}
+            {liveData && !loadingLive && (
+              <p className="text-xs font-bold" role="status">
+                {liveData.last_refreshed_at
+                  ? 'Last updated ' + new Date(liveData.last_refreshed_at).toLocaleString()
+                  : 'No successful import yet.'}
+                {liveData.is_stale && liveData.last_refreshed_at && ' · Postings may be out of date.'}
+              </p>
+            )}
+            {loadingLive && <div className="p-6 text-xs font-black uppercase">Loading stored postings…</div>}
 
             {!loadingLive && liveData && (liveData.jobs || []).length === 0 && (
               <div className="p-8 border-2 border-dashed border-black rounded-2xl text-center text-xs font-bold text-slate-600">
-                No cached live jobs matched your filter. Try clearing the search or click "Refresh Live Jobs".
+                No stored postings match these filters.
               </div>
             )}
 
@@ -300,7 +310,7 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
                         <div>
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-black text-[#FFE600]">
-                              {job.source}
+                              <MarketSource source={job.source} />
                             </span>
                             <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-white border border-black">
                               {job.work_mode}

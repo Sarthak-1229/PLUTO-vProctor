@@ -17,3 +17,16 @@ app/pluto.db
 *.sqlite3
 storage
 storage/**
+
+.env*
+**/.env*
+**/*.db*
+**/*.sqlite*
+**/*.candidate.joblib
+**/*.joblib.bak
+**/*.pem
+**/*.key
+**/recordings
+**/resumes
+**/*.webm
+**/*.mp4

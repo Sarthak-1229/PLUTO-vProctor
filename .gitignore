@@ -18,10 +18,12 @@ frontend/dist/
 .npm
 *.log
 
-# Project Storage & DB
-# backend/app/pluto.db is bundled as starter seed database template
+# Project Storage & DB (never track SQLite databases in git)
 storage/
 backups/
+*.db
+*.db-wal
+*.db-shm
 *.sqlite3
 deploy/packages/*.zip
 
@@ -31,6 +33,7 @@ deploy/packages/*.zip
 !.env.example
 !.env.hosted.example
 !.env.production.example
+!.env.catalyst.example
 
 # ML model artifacts (large binary files — regenerate with scripts/train_models.py)
 *.joblib
@@ -38,6 +41,8 @@ deploy/packages/*.zip
 *.npy
 *.pt
 *.pth
+*.onnx
+backend/app/data/processed/minilm_onnx/
 # MediaPipe task files are large; exclude unless explicitly tracked
 backend/app/data/*.task
 

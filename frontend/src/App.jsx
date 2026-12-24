@@ -9,6 +9,10 @@ import {
   resolveRouteAccess,
   setAccessToken,
 } from './utils/authClient'
+import { uploadRecordingChunked } from './utils/chunkedUpload'
+import { classifyAnalysisStatus, nextPollDelayMs, POLL_MAX_CONSECUTIVE_ERRORS } from './utils/processingState'
+import { answerPosition } from './utils/interviewFSM'
+import { extractApiErrorMessage } from './utils/apiError'
 import { Navbar } from './components/Navbar'
 import { BrowserSupportBanner } from './components/BrowserSupportBanner'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -91,6 +95,7 @@ function MainApp() {
   const [reportData, setReportData] = useState(null)
   const [loadingScreening, setLoadingScreening] = useState(false)
   const [screeningError, setScreeningError] = useState('')
+  const [bannerError, setBannerError] = useState('')
 
   // Reset session to start over
   const handleResetSession = () => {
@@ -368,7 +373,7 @@ function MainApp() {
         let message = 'Screening request rejected by server.'
         try {
           const errJson = await res.json()
-          message = errJson?.error?.message || errJson?.detail || message
+          message = extractApiErrorMessage(res.status, errJson, message)
         } catch {
           const errText = await res.text().catch(() => '')
           if (errText) message = errText
@@ -438,7 +443,11 @@ function MainApp() {
     }
 
     try {
-      const recorder = new MediaRecorder(mediaStream, { mimeType })
+      const recorder = new MediaRecorder(mediaStream, {
+        mimeType,
+        videoBitsPerSecond: 1500000, // 1.5 Mbps => ~117 MB per 10 min (83 MB headroom under 200 MB cap)
+        audioBitsPerSecond: 64000,
+      })
       recorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) {
           recordedChunksRef.current.push(e.data)
@@ -452,10 +461,11 @@ function MainApp() {
   }
 
   // Answer submit from InterviewRoom
-  const handleNextQuestion = async ({ qIndex, transcript, startTime, endTime, ttsWindows }) => {
+  const handleNextQuestion = async ({ qIndex, transcript, startTime, endTime, ttsWindows, followUpOrder, awaitingFollowUp }) => {
+    const { order, next } = answerPosition(qIndex, followUpOrder, awaitingFollowUp)
     if (!sessionId) return
     try {
-      await authFetch(`/api/interview/${sessionId}/question/${qIndex}/answer`, {
+      await authFetch(`/api/interview/${sessionId}/question/${order}/answer`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -469,8 +479,8 @@ function MainApp() {
       console.warn(`Failed to submit answer for question ${qIndex}:`, e)
     }
 
-    if (qIndex + 1 < questions.length) {
-      setCurrentQuestionIndex(qIndex + 1)
+    if (next !== null && next < questions.length) {
+      setCurrentQuestionIndex(next)
     }
   }
 
@@ -488,65 +498,134 @@ function MainApp() {
 
     // Build WebM blob
     const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' })
-    const formData = new FormData()
-    formData.append('file', blob, `${sessionId}_interview.webm`)
 
     try {
-      setProcessingStatus({ stage: 'Uploading session video to server...', video_pct: 25, audio_pct: 25 })
-      await authFetch(`/api/interview/${sessionId}/recording`, {
-        method: 'POST',
-        body: formData,
+      setProcessingStatus({ stage: 'Uploading session video (chunked 5 MB parts)...', video_pct: 5, audio_pct: 5 })
+      await uploadRecordingChunked({
+        sessionId,
+        blob,
+        fetchFn: authFetch,
+        onProgress: ({ partIndex, totalParts, pct }) => {
+          const stagePct = Math.max(5, Math.min(35, Math.round(5 + (pct / 100) * 30)))
+          setProcessingStatus({
+            stage: `Uploading recording (${partIndex + 1}/${totalParts} parts, ${pct}%)...`,
+            video_pct: stagePct,
+            audio_pct: stagePct,
+          })
+        },
       })
 
-      // Trigger analysis pipeline
+      // Trigger analysis pipeline strictly AFTER finalize returned res.ok
       setProcessingStatus({ stage: 'Launching parallel video and audio pipelines...', video_pct: 35, audio_pct: 35 })
-      await authFetch(`/api/analysis/${sessionId}/run`, { method: 'POST' })
+      const runRes = await authFetch(`/api/analysis/${sessionId}/run`, { method: 'POST' })
+      if (!runRes.ok) {
+        throw new Error(`Failed to start analysis pipeline (HTTP ${runRes.status}).`)
+      }
 
-      // Poll analysis status
-      pollAnalysisStatus()
+      // Poll analysis status with backoff
+      pollAnalysisStatus(0, 0)
     } catch (e) {
       console.error('Recording upload error:', e)
-      setProcessingStatus({ stage: 'Analysis error occurred. Loading available report...', video_pct: 100, audio_pct: 100 })
-      loadFinalReport()
+      setProcessingStatus({
+        viewState: 'failed',
+        stage: `Upload failed: ${e?.message || 'network error'}. Please check connection and retry.`,
+        error: e?.message || 'network error',
+        video_pct: 0,
+        audio_pct: 0,
+      })
     }
   }
 
-  // Poll analysis status
-  const pollAnalysisStatus = () => {
-    let failCount = 0
-    const interval = setInterval(async () => {
+  const pollTimerRef = useRef(null)
+
+  const stopPolling = () => {
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+  }
+
+  useEffect(() => () => stopPolling(), [])
+
+  // Retry failed or stalled analysis (P3 / FE-1)
+  const handleRetryAnalysis = async () => {
+    if (!sessionId) return
+    stopPolling()
+    setProcessingStatus({ viewState: 'running', stage: 'Re-queueing analysis job...', video_pct: 0, audio_pct: 0, error: null })
+    try {
+      const res = await authFetch(`/api/analysis/${sessionId}/retry`, { method: 'POST' })
+      if (!res.ok) throw new Error(`Retry request failed (HTTP ${res.status}).`)
+      pollAnalysisStatus(0, 0)
+    } catch (err) {
+      setProcessingStatus({
+        viewState: 'failed',
+        stage: 'Could not retry analysis.',
+        error: err?.message || 'Retry failed.',
+        video_pct: 0,
+        audio_pct: 0,
+      })
+    }
+  }
+
+  // Poll analysis status with exponential backoff (1.5s -> 5s); NEVER silently load report on errors/FAILED
+  const pollAnalysisStatus = (attempt = 0, failCount = 0) => {
+    stopPolling()
+    const delay = nextPollDelayMs(attempt)
+    pollTimerRef.current = setTimeout(async () => {
       try {
         const res = await authFetch(`/api/analysis/${sessionId}/status`)
         if (res.ok) {
-          failCount = 0
           const status = await res.json()
           const vPct = status.video_pct !== undefined ? status.video_pct : Math.round((status.video_progress || 0) * 100)
           const aPct = status.audio_pct !== undefined ? status.audio_pct : Math.round((status.audio_progress || 0) * 100)
+          const classified = classifyAnalysisStatus(status)
           setProcessingStatus({
-            stage: status.stage || 'Analyzing multimodal video & audio telemetry...',
+            viewState: classified.viewState,
+            stage: classified.message,
+            error: status.error || (classified.viewState === 'failed' ? classified.message : null),
             video_pct: vPct,
             audio_pct: aPct,
           })
 
-          if (status.status === 'COMPLETED' || (vPct >= 100 && aPct >= 100)) {
-            clearInterval(interval)
+          if (classified.viewState === 'completed') {
+            stopPolling()
             loadFinalReport()
+            return
           }
+          if (classified.terminal) {
+            stopPolling()
+            return
+          }
+          pollAnalysisStatus(attempt + 1, 0)
         } else {
-          failCount++
-          if (failCount > 6) {
-            clearInterval(interval)
-            loadFinalReport()
+          const nextFails = failCount + 1
+          if (nextFails >= POLL_MAX_CONSECUTIVE_ERRORS) {
+            stopPolling()
+            setProcessingStatus((prev) => ({
+              ...prev,
+              viewState: 'failed',
+              stage: 'Unable to check analysis status.',
+              error: `Status polling failed after ${nextFails} attempts (HTTP ${res.status}).`,
+            }))
+            return
           }
+          pollAnalysisStatus(attempt + 1, nextFails)
         }
       } catch (e) {
-        failCount++
-        if (failCount > 6) {
-          clearInterval(interval)
-          loadFinalReport()
+        const nextFails = failCount + 1
+        if (nextFails >= POLL_MAX_CONSECUTIVE_ERRORS) {
+          stopPolling()
+          setProcessingStatus((prev) => ({
+            ...prev,
+            viewState: 'failed',
+            stage: 'Network error while checking analysis status.',
+            error: e?.message || 'Status polling stopped due to repeated network errors.',
+          }))
+          return
         }
+        pollAnalysisStatus(attempt + 1, nextFails)
       }
-    }, 1500)
+    }, delay)
   }
 
   // Load final evaluation report
@@ -601,14 +680,17 @@ function MainApp() {
         body: fd,
       })
       const data = await res.json()
-      if (!res.ok) throw new Error(data.detail || 'Could not start screening from saved resume.')
+      if (!res.ok) throw new Error(extractApiErrorMessage(res.status, data, 'Could not start screening from saved resume.'))
       setScreeningResult(data)
       setSessionId(data.session_id)
       setCandidateName(data.candidate_name || currentUser?.full_name || '')
       setCurrentStep('screening')
+      setScreeningError('')
       navigate('/')
     } catch (err) {
-      alert(err.message || 'Failed to launch saved-resume screening.')
+      const msg = err.message || 'Failed to launch saved-resume screening.'
+      setScreeningError(msg)
+      setBannerError(msg)
     }
   }
 
@@ -636,6 +718,24 @@ function MainApp() {
         />
 
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          {bannerError && (
+            <div
+              role="alert"
+              className="mb-6 bg-[#FFE600] border-[3px] border-black shadow-[4px_4px_0px_#000] p-4 flex items-start justify-between gap-4"
+            >
+              <div className="flex items-start gap-3">
+                <ShieldAlert className="w-5 h-5 shrink-0 mt-0.5 text-black" />
+                <p className="text-sm font-bold text-black">{bannerError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBannerError('')}
+                className="text-xs font-black uppercase px-2 py-1 border-2 border-black bg-white hover:bg-slate-100 shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {!authReady && (
             <div className="py-16 text-center font-black uppercase text-sm">
               Initializing PLUTO vProctor session...
@@ -827,6 +927,7 @@ function MainApp() {
                 <ProcessingStep
                   processingStatus={processingStatus}
                   sessionId={sessionId}
+                  onRetryAnalysis={handleRetryAnalysis}
                 />
               )}
 

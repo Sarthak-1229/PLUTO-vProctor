@@ -18,7 +18,6 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEPLOY_DIR = ROOT_DIR / "deploy" / "packages"
-DEPLOY_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def build_frontend():
@@ -33,6 +32,7 @@ def build_frontend():
             print(f"[ERROR] Failed to build frontend: {exc}")
             return None
 
+    DEPLOY_DIR.mkdir(parents=True, exist_ok=True)
     out_zip = DEPLOY_DIR / "frontend-webclient.zip"
     print(f"[*] Packaging Frontend Web Client -> {out_zip.relative_to(ROOT_DIR)}...")
 
@@ -52,20 +52,22 @@ def build_frontend():
 
 def build_backend():
     backend_dir = ROOT_DIR / "backend"
+    DEPLOY_DIR.mkdir(parents=True, exist_ok=True)
     out_zip = DEPLOY_DIR / "appsail-backend.zip"
     print(f"[*] Packaging Backend AppSail -> {out_zip.relative_to(ROOT_DIR)}...")
 
-    ignore_dirs = {".venv", "venv", "__pycache__", ".pytest_cache", "tests", "storage", ".git"}
-    ignore_exts = {".pyc", ".pyo", ".db", ".sqlite3"}
-    ignore_files = {"pluto.db"}
+    ignore_dirs = {"venv", "__pycache__", "tests", "storage", "recordings", "resumes", "node_modules"}
+    ignore_suffixes = (".pyc", ".pyo", ".candidate.joblib", ".joblib.bak", ".webm", ".mp4", ".pem", ".key")
 
     count = 0
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for root, dirs, files in os.walk(backend_dir):
-            dirs[:] = [d for d in dirs if d not in ignore_dirs and not d.startswith(".")]
+            dirs[:] = [d for d in dirs if d.lower() not in ignore_dirs and not d.startswith(".")]
             for f in files:
                 p = Path(root) / f
-                if p.suffix in ignore_exts or p.name in ignore_files or p.name.endswith(".pyc"):
+                name = p.name.lower()
+                if (p.is_symlink() or name.startswith(".env") or name.endswith(ignore_suffixes)
+                        or ".sqlite" in name or ".db" in name):
                     continue
                 arcname = p.relative_to(backend_dir)
                 zf.write(p, arcname)

@@ -79,7 +79,7 @@ def test_auth_enabled_enforces_401_on_protected_routes_and_keeps_catalog_public(
     assert (
         client.post(
             "/api/resume/upload",
-            data={"job_id": "job_sec_analyst", "candidate_name": "Anon"},
+            data={"job_id": "cybersecurity-analyst", "candidate_name": "Anon"},
             files={"file": ("resume.txt", b"Anon Candidate\nanon@example.com\nSkills: Python, Network Security\nEducation: Bachelor of Science\nExperience: 2 years", "text/plain")},
         ).status_code
         == 401
@@ -103,7 +103,7 @@ def test_cross_candidate_idor_blocked_and_admin_rbac_enforced(client, monkeypatc
     up = client.post(
         "/api/resume/upload",
         headers=headers_a,
-        data={"job_id": "job_sec_analyst", "candidate_name": cand_a["full_name"]},
+        data={"job_id": "cybersecurity-analyst", "candidate_name": cand_a["full_name"]},
         files={"file": ("alice.txt", b"Alice Candidate\nalice@example.com\nSkills: Network Security & Cryptography, Application Security\nExperience: 3 years\nEducation: Bachelor", "text/plain")},
     )
     assert up.status_code == 200, up.text
@@ -193,7 +193,7 @@ def test_candidate_profile_persistence_blocks_role_escalation_and_isolates_histo
     up_a = client.post(
         "/api/resume/upload",
         headers=headers_a,
-        data={"job_id": "job_sec_analyst", "candidate_name": "Charlie Updated"},
+        data={"job_id": "cybersecurity-analyst", "candidate_name": "Charlie Updated"},
         files={"file": ("charlie.txt", b"Charlie Updated\ncharlie@example.com\nSkills: Python, SQL, Docker, Network Security\nExperience: 2 years\nEducation: Bachelor", "text/plain")},
     )
     assert up_a.status_code == 200
@@ -214,7 +214,7 @@ def test_offline_self_practice_backward_compatible_when_auth_disabled(client, mo
     monkeypatch.setattr(settings, "AUTH_ENABLED", False)
     up = client.post(
         "/api/resume/upload",
-        data={"job_id": "job_sec_analyst", "candidate_name": "Offline Practice"},
+        data={"job_id": "cybersecurity-analyst", "candidate_name": "Offline Practice"},
         files={"file": ("offline.txt", b"Offline Candidate\noffline@example.com\nSkills: Network Security, Python\nEducation: Bachelor of Science\nExperience: 2 years", "text/plain")},
     )
     assert up.status_code == 200
@@ -237,7 +237,7 @@ def test_offline_mode_blocks_anonymous_and_cross_user_access_to_claimed_sessions
     up = client.post(
         "/api/resume/upload",
         headers=headers_a,
-        data={"job_id": "job_sec_analyst", "candidate_name": cand_a["full_name"]},
+        data={"job_id": "cybersecurity-analyst", "candidate_name": cand_a["full_name"]},
         files={"file": ("eve.txt", b"Eve Owner\neve@example.com\nSkills: Python, Cybersecurity, Cloud, AWS\nEducation: Bachelor\nExperience: 2 years", "text/plain")},
     )
     assert up.status_code == 200

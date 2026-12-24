@@ -157,6 +157,42 @@ export function ReportView({
             <span>•</span>
             <span>{reportDateText}</span>
           </p>
+          {/* FE-7: transparent scoring mode & ASR provider badges */}
+          {(() => {
+            const scoringMode = reportData.scoring_mode || reportData.summary?.scoring_mode || null
+            const scoringNote = reportData.scoring_mode_note || reportData.summary?.scoring_mode_note || null
+            const asrProvider = reportData.asr_provider || reportData.summary?.asr_provider || null
+            if (!scoringMode && !asrProvider) return null
+            const modeLabel =
+              scoringMode === 'llm'
+                ? 'Scoring: Hybrid LLM'
+                : scoringMode === 'mixed'
+                ? 'Scoring: Mixed (Partial Fallback)'
+                : 'Scoring: Algorithmic Fallback'
+            const modeClass =
+              scoringMode === 'llm'
+                ? 'bg-[#DCFCE7] text-emerald-950'
+                : 'bg-[#FEF08A] text-amber-950'
+            return (
+              <div className="space-y-1.5 pt-1">
+                <div className="flex flex-wrap items-center justify-center md:justify-start gap-2">
+                  {scoringMode && (
+                    <span className={`px-2 py-0.5 border border-black rounded text-[10px] font-black uppercase ${modeClass}`}>
+                      {modeLabel}
+                    </span>
+                  )}
+                  {asrProvider && (
+                    <span className="px-2 py-0.5 bg-[#E0F2FE] text-sky-950 border border-black rounded text-[10px] font-black uppercase">
+                      ASR: {asrProvider}
+                    </span>
+                  )}
+                </div>
+                {scoringNote && (
+                  <p className="text-[11px] font-bold text-amber-900">{scoringNote}</p>
+                )}
+              </div>
+            )
+          })()}
         </div>
 
         {/* Rubber Stamp Score & Grade */}

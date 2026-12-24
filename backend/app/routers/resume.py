@@ -10,8 +10,9 @@ from sqlalchemy.orm import Session
 from backend.app.config import settings
 from backend.app.core.errors import AppError
 from backend.app.db.database import get_db
-from backend.app.db.models import InterviewSession, Job, User
+from backend.app.db.models import InterviewSession, User
 from backend.app.services.authorization import get_user_when_auth_enabled
+from backend.app.services.interview_roles import resolve_interview_role
 from backend.app.services.resume_service import resume_service
 
 router = APIRouter(prefix="/api/resume", tags=["Resume"])
@@ -35,9 +36,7 @@ async def upload_or_screen_resume(
             detail="No resume file uploaded. Please upload a file via 'file' or 'resume' field.",
         )
 
-    job = db.query(Job).filter(Job.id == job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    family, job = resolve_interview_role(db, job_id)
 
     # Validate file type
     raw_name = Path(actual_file.filename or "resume.pdf").name
@@ -49,21 +48,34 @@ async def upload_or_screen_resume(
             detail="Unsupported file format. Please upload a PDF or DOCX resume.",
         )
 
-    # Read bytes and validate size (Max 10 MB)
-    MAX_RESUME_SIZE = 10 * 1024 * 1024
-    file_bytes = await actual_file.read()
-    if not file_bytes:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-    if len(file_bytes) > MAX_RESUME_SIZE:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Resume file size exceeds maximum limit of {MAX_RESUME_SIZE // (1024*1024)} MB.",
-        )
+    # Stream upload in fixed chunks with mid-stream size cap, free-disk guard, and magic-byte validation
+    from backend.app.services.storage_service import storage_service, stream_upload_to_tempfile
 
-    # Magic byte and format integrity verification
-    if fn_lower.endswith(".pdf"):
-        if not file_bytes.startswith(b"%PDF"):
+    max_resume_bytes = int(settings.MAX_RESUME_UPLOAD_BYTES)
+    storage_service.check_free_disk_for_upload(max_resume_bytes)
+
+    def _validate_resume_magic(head: bytes) -> None:
+        if fn_lower.endswith(".pdf") and not head.startswith(b"%PDF"):
             raise HTTPException(status_code=400, detail="Corrupted or invalid PDF file header.")
+        if fn_lower.endswith(".docx") and not head.startswith(b"PK\x03\x04"):
+            raise HTTPException(status_code=400, detail="Corrupted or invalid DOCX file header.")
+        if fn_lower.endswith(".txt") and b"\x00" in head:
+            raise HTTPException(status_code=400, detail="Plain text resume contains binary characters.")
+
+    temp_path, _total_bytes = await stream_upload_to_tempfile(
+        actual_file,
+        max_bytes=max_resume_bytes,
+        chunk_bytes=int(settings.UPLOAD_CHUNK_BYTES),
+        magic_validator=_validate_resume_magic,
+        suffix=Path(filename).suffix.lower() or ".bin",
+    )
+    try:
+        file_bytes = temp_path.read_bytes()
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+    # Format integrity verification
+    if fn_lower.endswith(".pdf"):
         try:
             import io
             import pdfplumber
@@ -79,8 +91,6 @@ async def upload_or_screen_resume(
         except Exception as exc:
             raise HTTPException(status_code=400, detail="Corrupted or unreadable PDF document.") from exc
     elif fn_lower.endswith(".docx"):
-        if not file_bytes.startswith(b"PK\x03\x04"):
-            raise HTTPException(status_code=400, detail="Corrupted or invalid DOCX file header.")
         import io
         import zipfile
         try:
@@ -132,10 +142,15 @@ async def upload_or_screen_resume(
     }
     screening = resume_service.calculate_fit(parsed, job_dict)
 
+    # Enforce daily per-user interview cap (IST midnight reset; admin/super_admin/allowlist exempt)
+    from backend.app.services.interview_cap import enforce_daily_interview_cap
+    enforce_daily_interview_cap(db, current_user)
+
     # Create session record in database
     session_obj = InterviewSession(
         id=session_id,
         job_id=job.id,
+        role_family_id=family.id,
         candidate_user_id=current_user.id if current_user is not None else None,
         candidate_name=c_name,
         resume_filename=filename,
@@ -179,7 +194,8 @@ async def upload_or_screen_resume(
 
     return {
         "session_id": session_id,
-        "job_id": job.id,
+        "job_id": family.id,
+        "role_family_id": family.id,
         "job_title": job.title,
         "company": job.company,
         "candidate_name": c_name,

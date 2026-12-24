@@ -1,6 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { InterviewFSM, INTERVIEW_STATES } from '../src/utils/interviewFSM.js'
+import { InterviewFSM, INTERVIEW_STATES, answerPosition } from '../src/utils/interviewFSM.js'
+
+test('follow-up answers use their stored order while advancing the original sequence', () => {
+  assert.deepEqual(answerPosition(2, null, true), { order: 2, next: null })
+  assert.deepEqual(answerPosition(2, 12, false), { order: 12, next: 3 })
+  assert.deepEqual(answerPosition(0, null, false), { order: 0, next: 1 })
+})
 
 test('InterviewFSM starts at IDLE and performs valid linear transitions', () => {
   const fsm = new InterviewFSM(INTERVIEW_STATES.IDLE)

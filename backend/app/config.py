@@ -7,7 +7,7 @@ to prevent magic numbers in business logic.
 import os
 import secrets
 from pathlib import Path
-from typing import Any, Dict, List, Literal
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     # Project Information
     APP_NAME: str = "PLUTO vProctor"
     APP_VERSION: str = "0.1.0"
-    ENVIRONMENT: Literal["development", "test", "staging", "production"] = "development"
+    ENVIRONMENT: Literal["local", "development", "test", "staging", "production"] = "development"
     DEBUG: bool = True
 
     @field_validator("ENVIRONMENT", mode="before")
@@ -35,6 +35,8 @@ class Settings(BaseSettings):
         raw = str(value).strip().lower()
         if not raw or raw == "dev":
             return "development"
+        if raw in {"local"}:
+            return "local"
         if raw in {"prod", "production"}:
             return "production"
         if raw in {"testing", "test"}:
@@ -76,6 +78,29 @@ class Settings(BaseSettings):
     REDIS_URL: str = ""
     RETENTION_DAYS: int = 30
 
+    # Upload Caps, Streaming & Retention (P2 — measured from real recordings: ~10.8-11.5 MB/min standard; 1.2 Mbps cap => ~95 MB/10 min)
+    MAX_VIDEO_UPLOAD_BYTES: int = 200 * 1024 * 1024       # 200 MB hard cap
+    MAX_RESUME_UPLOAD_BYTES: int = 10 * 1024 * 1024       # 10 MB hard cap
+    UPLOAD_CHUNK_BYTES: int = 1024 * 1024                 # 1 MB server streaming chunk
+    CHUNKED_PART_SIZE_BYTES: int = 5 * 1024 * 1024        # 5 MB client upload part size
+    MAX_UPLOAD_PARTS: int = 64                            # Up to 320 MB ceiling
+    UPLOAD_MIN_FREE_DISK_RATIO: float = 2.0               # Refuse with 503 if free disk < 2x expected size
+    RECORDING_RETENTION_DAYS: int = Field(default=30, ge=1, le=3650)
+
+    # Durable Processing Queue & External Worker Configuration (P3)
+    PROCESSING_MODE: Literal["inline", "worker"] = "worker" if _IN_CATALYST_APPSAIL else "inline"
+    WORKER_CONCURRENCY: int = Field(default=1, ge=1, le=16)
+    WORKER_POLL_INTERVAL_SEC: float = Field(default=2.0, gt=0.1, le=60.0)
+    WORKER_HEARTBEAT_INTERVAL_SEC: int = Field(default=30, ge=5, le=300)
+    WORKER_HEARTBEAT_TIMEOUT_SEC: int = Field(default=120, ge=15, le=600)
+    WORKER_LOCK_TIMEOUT_SEC: int = Field(default=1200, ge=60, le=7200)
+    WORKER_JOB_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=10)
+    WORKER_API_TOKEN_SECRET: str = ""
+    WORKER_API_TOKEN_SECRET_PREVIOUS: str = ""  # Optional secondary secret during zero-downtime key rotation
+    WORKER_API_BASE_URL: str = ""
+    WORKER_TOKEN_TTL_SECONDS: int = Field(default=1800, ge=60, le=7200)
+    WORKER_RANGE_CHUNK_BYTES: int = 5 * 1024 * 1024       # 5 MB chunks stay safely inside AppSail's 30s HTTP timeout
+
     # API Server Configuration
     API_HOST: str = "127.0.0.1"
     API_PORT: int = Field(default=8000, ge=1, le=65535)
@@ -99,6 +124,11 @@ class Settings(BaseSettings):
     BOOTSTRAP_ADMIN_EMAIL: str = ""
     BOOTSTRAP_ADMIN_PASSWORD: str = ""
     BOOTSTRAP_ADMIN_NAME: str = "PLUTO Administrator"
+    # Optional demo passwords used ONLY when ENVIRONMENT=local
+    DEMO_ADMIN_PASSWORD: str = ""
+    DEMO_CANDIDATE_PASSWORD: str = ""
+    # Pluggable rate limiter backend: "memory" | "redis" | "postgres"
+    RATE_LIMIT_BACKEND: Literal["memory", "redis", "postgres"] = "memory"
 
     # Auth, Token & Cookie Configuration
     SECRET_KEY: str = ""
@@ -125,6 +155,26 @@ class Settings(BaseSettings):
         if _IN_CATALYST_APPSAIL
         else f"sqlite:///{Path(__file__).resolve().parent / 'pluto.db'}"
     )
+    DB_POOL_SIZE: int = Field(default=10, ge=1, le=100)
+    DB_MAX_OVERFLOW: int = Field(default=10, ge=0, le=100)
+    DB_POOL_RECYCLE: int = Field(default=1800, ge=60, le=86400)
+    # SQLite snapshot sync & Catalyst Data Store mirror are opt-in on PostgreSQL (off by default on PG).
+    ENABLE_SQLITE_STRATUS_SYNC: bool = True
+    ENABLE_DATASTORE_MIRROR: Optional[bool] = None
+
+    @property
+    def is_sqlite(self) -> bool:
+        return (self.DATABASE_URL or "").strip().lower().startswith("sqlite")
+
+    @property
+    def sqlite_stratus_sync_enabled(self) -> bool:
+        return self.is_sqlite and bool(self.ENABLE_SQLITE_STRATUS_SYNC)
+
+    @property
+    def datastore_mirror_enabled(self) -> bool:
+        if self.ENABLE_DATASTORE_MIRROR is not None:
+            return bool(self.ENABLE_DATASTORE_MIRROR)
+        return self.is_sqlite
 
     # LLM Settings (Ollama - Local Offline Inference / Cloud OpenAI-Compatible)
     OLLAMA_BASE_URL: str = "http://localhost:11434"
@@ -133,6 +183,27 @@ class Settings(BaseSettings):
     LLM_TEMPERATURE: float = 0.2
     LLM_TIMEOUT_SECONDS: float = Field(default=45.0, gt=0.0, le=600.0)
     LLM_MAX_RETRIES: int = 1
+    # Cloud LLM resilience, circuit breaker, and daily caps (P4 / No-Paid-Spend Pivot)
+    LLM_MAX_CONCURRENCY: int = Field(default=1, ge=1, le=64)  # Free-tier Groq Qwen: 10 RPM / 100 RPD org-wide
+    LLM_CLOUD_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=6)
+    LLM_CB_FAILURE_THRESHOLD: int = Field(default=5, ge=1, le=50)
+    LLM_CB_WINDOW_SECONDS: int = Field(default=60, ge=10, le=600)
+    LLM_CB_COOLDOWN_SECONDS: int = Field(default=60, ge=5, le=600)
+    FOLLOWUP_LLM_TIMEOUT_SEC: float = Field(default=3.0, gt=0.2, le=30.0)
+    LLM_PROVIDER_ORDER: str = "groq"  # Comma-separated: e.g. "quickml,groq" once QuickML billing/balance confirmed
+    LLM_BATCHED_MODE: bool = True  # Option B: 1 batched rubric+summary LLM call per interview
+    LLM_ANSWER_MAX_CHARS: int = Field(default=1800, ge=200, le=8000)  # ~450 tokens (covers 60-120s spoken answer)
+    LLM_LIVE_FOLLOWUP_ENABLED: bool = False  # Deterministic unused spoken dataset question by default (0 live LLM calls)
+    GROQ_FREE_RPM_LIMIT: int = Field(default=10, ge=1, le=1000)
+    GROQ_FREE_RPD_LIMIT: int = Field(default=100, ge=1, le=100000)
+    GROQ_FREE_TPM_LIMIT: int = Field(default=8000, ge=100, le=10000000)
+    GROQ_FREE_TPD_LIMIT: int = Field(default=200000, ge=1000, le=100000000)
+    LLM_QUOTA_MAX_DEFERRALS: int = Field(default=60, ge=1, le=500)
+    LLM_QUOTA_MAX_DEFERRAL_SECONDS: int = Field(default=7200, ge=60, le=86400)  # 2h ceiling -> Layer-3 fallback
+    REQUIRE_LLM_READY: bool = False
+    EMBEDDING_BACKEND: Literal["auto", "torch", "onnx", "tfidf"] = "auto"
+    MAX_INTERVIEWS_PER_USER_PER_DAY: int = Field(default=10, ge=0, le=500)
+    DAILY_INTERVIEW_CAP_ALLOWLIST: str = ""  # Comma-separated user IDs or emails exempt from daily cap
 
     # Cloud LLM Adapters (Zoho QuickML SDK/REST, or OpenAI-compatible Groq/Together/OpenAI)
     QUICKML_ENDPOINT: str = ""
@@ -162,9 +233,16 @@ class Settings(BaseSettings):
 
     # Speech-to-Text Settings (ASR)
     ASR_PROVIDER: str = "auto"  # "auto", "deepgram", "groq", "zoho_quickml", "assemblyai", "faster_whisper"
+    ASR_PROVIDER_ORDER: str = "deepgram,faster_whisper"  # Ordered failover chain; groq/quickml off unless enabled
+    GROQ_WHISPER_ENABLED: bool = False
     GROQ_API_KEY: str = ""
     GROQ_WHISPER_MODEL: str = "whisper-large-v3-turbo"
     DEEPGRAM_API_KEY: str = ""
+    DEEPGRAM_MODEL: str = "nova-2"  # Configurable: "nova-2" or "nova-3" ($0.0043/min monolingual PAYG)
+    DEEPGRAM_PRICE_PER_MIN: float = Field(default=0.0043, ge=0.0, le=1.0)
+    DEEPGRAM_BUDGET_USD: float = Field(default=200.0, ge=0.0, le=100000.0)
+    DEEPGRAM_WARN_PCT_1: float = Field(default=50.0, ge=1.0, le=100.0)
+    DEEPGRAM_WARN_PCT_2: float = Field(default=80.0, ge=1.0, le=100.0)
     ASSEMBLYAI_API_KEY: str = ""
     # Zoho QuickML Zia Speech-to-Text (uses QML_ prefix to avoid Catalyst reserved ZOHO_/CATALYST_ env prefixes)
     QML_PROJECT_ID: str = "73453000000046001" if _IN_CATALYST_APPSAIL else ""
@@ -204,6 +282,24 @@ class Settings(BaseSettings):
         "proctoring_integrity": 0.25,# Eye contact, posture, environment consistency
         "resume_relevance": 0.15,    # Match to claimed skills and experience
     }
+
+    # Real Job-Market Ingestion Settings (P6)
+    ADZUNA_PUBLISHING_ENABLED: bool = False
+    ADZUNA_APP_ID: str = ""
+    ADZUNA_APP_KEY: str = ""
+    ADZUNA_BASE_URL: str = "https://api.adzuna.com/v1/api"
+    ADZUNA_COUNTRY: str = "in"
+    JOOBLE_KEY: str = ""
+    MARKET_INGEST_ENABLED: bool = True
+    MARKET_INGEST_INTERVAL_HOURS: int = Field(default=6, ge=1, le=168)
+    MARKET_STALE_HOURS: int = Field(default=24, ge=1, le=720)
+    MARKET_POSTING_EXPIRY_DAYS: int = Field(default=30, ge=1, le=365)
+    MARKET_MISSED_RUNS_LIMIT: int = Field(default=2, ge=1, le=20)
+    MARKET_API_TIMEOUT_SEC: float = Field(default=10.0, gt=0.5, le=30.0)
+    ROLE_MAPPER_MIN_SCORE: float = Field(default=6.0, ge=1.0, le=50.0)
+    ROLE_MAPPER_MIN_MARGIN: float = Field(default=2.0, ge=0.0, le=20.0)
+    ROLE_COVERAGE_MIN_QUESTIONS: int = Field(default=40, ge=1, le=1000)
+    ROLE_COVERAGE_MIN_DOMAINS: int = Field(default=2, ge=1, le=10)
 
     # Algorithm Parameters
     BM25_K1: float = 1.5

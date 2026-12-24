@@ -8,9 +8,10 @@ import io
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 
+from backend.app.config import settings
 from backend.app.db.models import InterviewReport, InterviewSession, ProctoringEvent, SessionQuestion
 from backend.app.services.llm_client import llm_client
 from backend.app.services.scoring_engine import scoring_engine
@@ -272,7 +273,14 @@ def build_domain_and_skill_breakdowns(
 class ReportService:
     """Service generating comprehensive evaluation reports, LLM feedback summaries, and PDFs."""
 
-    async def generate_report(self, session_id: str, db: Session) -> Dict[str, Any]:
+    async def generate_report(
+        self,
+        session_id: str,
+        db: Session,
+        *,
+        from_worker: bool = False,
+        precomputed_summary: Optional[Any] = None,
+    ) -> Dict[str, Any]:
         """Aggregate session results, compute final scores, generate LLM summary, and save report record."""
         session = db.query(InterviewSession).filter(InterviewSession.id == session_id).first()
         if not session:
@@ -527,32 +535,88 @@ class ReportService:
                 concrete_tips=tips[:5],
             )
 
-        summary_obj = await llm_client.generate_json(
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            response_model=ReportSummarySchema,
-            fallback_factory=fallback_summary,
-        )
+        existing_report = db.query(InterviewReport).filter(InterviewReport.session_id == session_id).first()
+        read_only = settings.PROCESSING_MODE == "worker" and not from_worker
+        summary_obj = None
+        if precomputed_summary is not None:
+            try:
+                summary_obj = ReportSummarySchema.model_validate(
+                    precomputed_summary.model_dump() if hasattr(precomputed_summary, "model_dump") else precomputed_summary
+                )
+            except ValidationError:
+                summary_obj = None
+        elif read_only:
+            # Historical reports may predate structured summaries. Never mutate them on GET.
+            saved = existing_report.summary if existing_report else None
+            if isinstance(saved, dict):
+                try:
+                    summary_obj = ReportSummarySchema.model_validate(saved)
+                except ValidationError:
+                    pass  # Render the deterministic summary for older formats.
+        elif bool(getattr(settings, "LLM_BATCHED_MODE", True)):
+            # Option B: avoid a 2nd LLM call when batched mode is enabled; use deterministic summary if omitted.
+            summary_obj = fallback_summary()
+        else:
+            summary_obj = await llm_client.generate_json(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                response_model=ReportSummarySchema,
+                fallback_factory=fallback_summary,
+                db=db,
+                session_id=session_id,
+            )
 
-        if not summary_obj or total_spoken_words < 15 or cat_scores["technical_depth"] <= 15.0:
+        if not summary_obj or (not read_only and (total_spoken_words < 15 or cat_scores["technical_depth"] <= 15.0)):
             summary_obj = fallback_summary()
 
         summary_dict = summary_obj.model_dump()
 
-        # Save to SQLite reports table
-        existing_report = db.query(InterviewReport).filter(InterviewReport.session_id == session_id).first()
+        # FE-7: compute transparent scoring_mode & asr_provider across graded questions
+        modes_seen = {
+            str(sq.answer_score.get("scoring_mode"))
+            for sq in session_questions
+            if isinstance(sq.answer_score, dict) and sq.answer_score.get("scoring_mode") in ("llm", "fallback")
+        }
+        if modes_seen == {"llm"}:
+            scoring_mode = "llm"
+        elif modes_seen == {"fallback"}:
+            scoring_mode = "fallback"
+        elif modes_seen == {"llm", "fallback"}:
+            scoring_mode = "mixed"
+        else:
+            scoring_mode = "fallback"
+
+        scoring_mode_note = (
+            "Evaluated using deterministic algorithmic scoring because the LLM rubric was unavailable or skipped."
+            if scoring_mode == "fallback"
+            else (
+                "Some questions used algorithmic fallback scoring because the LLM was temporarily unavailable."
+                if scoring_mode == "mixed"
+                else None
+            )
+        )
+        asr_provider = (
+            (session.screening_details or {}).get("asr_provider")
+            if isinstance(session.screening_details, dict)
+            else None
+        ) or settings.ASR_PROVIDER or "unknown"
+
+        # Save to SQLite/PostgreSQL reports table
         persisted_summary = {
             **summary_dict,
             "domain_breakdown": domain_breakdown,
             "skill_breakdown": skill_breakdown,
+            "scoring_mode": scoring_mode,
+            "scoring_mode_note": scoring_mode_note,
+            "asr_provider": asr_provider,
         }
-        if existing_report:
+        if not read_only and existing_report:
             existing_report.overall_score = score_res["overall_score"]
             existing_report.grade = score_res["grade"]
             existing_report.readiness_label = score_res["readiness_label"]
             existing_report.category_scores = cat_scores
             existing_report.summary = persisted_summary
-        else:
+        elif not read_only:
             rep = InterviewReport(
                 session_id=session_id,
                 overall_score=score_res["overall_score"],
@@ -563,7 +627,8 @@ class ReportService:
             )
             db.add(rep)
 
-        db.commit()
+        if not read_only and not from_worker:
+            db.commit()
 
         normalized_timeline = []
         for item in score_res.get("deductions_timeline", []):
@@ -611,6 +676,9 @@ class ReportService:
             "domain_breakdown": domain_breakdown,
             "skill_breakdown": skill_breakdown,
             "summary": summary_dict,
+            "scoring_mode": scoring_mode,
+            "scoring_mode_note": scoring_mode_note,
+            "asr_provider": asr_provider,
             "deductions_timeline": normalized_timeline,
             "deduction_timeline": normalized_timeline,
             "total_deductions": total_pts_deducted,
@@ -694,6 +762,18 @@ class ReportService:
         story.append(header_tbl)
         story.append(Spacer(1, 6))
         story.append(Paragraph(f"<b>Readiness Status:</b> {_p(report_data.get('readiness_label', ''))}", body_style))
+        rep_sum = report_data.get("summary", {}) or {}
+        s_mode = report_data.get("scoring_mode") or rep_sum.get("scoring_mode") or "unknown"
+        a_prov = report_data.get("asr_provider") or rep_sum.get("asr_provider") or "unknown"
+        story.append(
+            Paragraph(
+                f"<b>Scoring Mode:</b> {_p(str(s_mode).upper())} &nbsp;|&nbsp; <b>ASR Provider:</b> {_p(a_prov)}",
+                small_style,
+            )
+        )
+        s_note = report_data.get("scoring_mode_note") or rep_sum.get("scoring_mode_note")
+        if s_note:
+            story.append(Paragraph(f"<i>Note: {_p(s_note)}</i>", small_style))
 
         # Category Breakdown Table
         story.append(Paragraph("Category Performance Breakdown", h2_style))

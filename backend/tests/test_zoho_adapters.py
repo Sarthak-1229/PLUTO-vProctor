@@ -132,52 +132,55 @@ def test_quickml_invalid_response_handling(mock_settings):
     client = LLMClient()
 
     async def _run():
-        # 1. Non-200 HTTP response
-        with patch.object(httpx.AsyncClient, "post") as mock_post:
-            mock_resp = MagicMock()
-            mock_resp.status_code = 500
-            mock_post.return_value = mock_resp
-            res_err = await client._try_quickml_async("sys", "user", SampleRubric)
-            assert res_err is None
+        with patch("backend.app.services.llm_client.asyncio.sleep", new=AsyncMock(return_value=None)):
+            # 1. Non-200 HTTP response
+            with patch.object(httpx.AsyncClient, "post") as mock_post:
+                mock_resp = MagicMock()
+                mock_resp.status_code = 500
+                mock_post.return_value = mock_resp
+                res_err = await client._try_quickml_async("sys", "user", SampleRubric)
+                assert res_err is None
 
-        # 2. Malformed JSON content
-        with patch.object(httpx.AsyncClient, "post") as mock_post:
-            mock_resp = MagicMock()
-            mock_resp.status_code = 200
-            mock_resp.json.return_value = {"choices": [{"message": {"content": "INVALID NOT JSON"}}]}
-            mock_post.return_value = mock_resp
-            res_bad = await client._try_quickml_async("sys", "user", SampleRubric)
-            assert res_bad is None
+            # 2. Malformed JSON content
+            with patch.object(httpx.AsyncClient, "post") as mock_post:
+                mock_resp = MagicMock()
+                mock_resp.status_code = 200
+                mock_resp.json.return_value = {"choices": [{"message": {"content": "INVALID NOT JSON"}}]}
+                mock_post.return_value = mock_resp
+                res_bad = await client._try_quickml_async("sys", "user", SampleRubric)
+                assert res_bad is None
 
     asyncio.run(_run())
 
 
 def test_quickml_timeout_and_fallback_to_ollama(mock_settings):
-    """[ADAPTER UNIT TEST - SIMULATED] Verify that when QuickML times out, client falls through to Ollama."""
+    """[ADAPTER UNIT TEST - SIMULATED] P4: cloud timeout MUST bypass Ollama and invoke Layer-3 fallback."""
     import asyncio
     mock_settings.QUICKML_ENDPOINT = "https://api.catalyst.zoho.com/quickml/v1/predict"
     mock_settings.QUICKML_API_KEY = "dummy-key"
 
     client = LLMClient()
+    called_urls = []
 
     def mock_post_chain(url, **kwargs):
-        if "quickml" in str(url):
-            raise httpx.TimeoutException("QuickML timed out after 45s")
-        mock_resp = MagicMock()
-        mock_resp.status_code = 200
-        mock_resp.json.return_value = {
-            "message": {"content": '{"relevance": 6, "clarity": 6, "depth": 6, "one_line_feedback": "From Ollama fallback"}'}
-        }
-        return mock_resp
+        called_urls.append(str(url))
+        raise httpx.TimeoutException("QuickML timed out after 45s")
 
     async def _run():
-        with patch.object(httpx.AsyncClient, "post", side_effect=mock_post_chain):
-            return await client.generate_json("sys", "user", SampleRubric)
+        with patch.object(httpx.AsyncClient, "post", side_effect=mock_post_chain), patch(
+            "backend.app.services.llm_client.asyncio.sleep", return_value=None
+        ):
+            return await client.generate_json(
+                "sys",
+                "user",
+                SampleRubric,
+                fallback_factory=lambda: SampleRubric(relevance=5, clarity=5, depth=5, one_line_feedback="Layer-3 fallback"),
+            )
 
     res = asyncio.run(_run())
     assert res is not None
-    assert res.relevance == 6
-    assert res.one_line_feedback == "From Ollama fallback"
+    assert res.one_line_feedback == "Layer-3 fallback"
+    assert all("11434" not in u and "api/chat" not in u for u in called_urls)
 
 
 def test_quickml_and_ollama_fail_to_deterministic_rubric(mock_settings):
@@ -226,7 +229,7 @@ def test_local_ollama_operation_when_quickml_unconfigured(mock_settings):
             res = client.generate_json_sync("sys", "user", SampleRubric)
 
     assert res.relevance == 8
-    mock_quickml.assert_called_once()  # Called, but immediately returned None due to empty settings
+    mock_quickml.assert_not_called()  # P4: skipped directly when cloud endpoint/key are unconfigured
 
 
 # ==============================================================================
@@ -251,10 +254,10 @@ def test_stratus_upload_and_download(tmp_path, mock_settings):
         key = storage.save_file("recordings", "sess_test_1.webm", test_content)
 
     assert key == "recordings/sess_test_1.webm"
-    # Verify local copy exists
+    mock_put.assert_called_once()
+    # D-2 fix: local temp copy MUST NOT remain on ephemeral disk after successful Stratus upload
     local_file = tmp_path / "recordings" / "sess_test_1.webm"
-    assert local_file.exists()
-    assert local_file.read_bytes() == test_content
+    assert not local_file.exists()
 
 
 def test_stratus_presigned_url_handling(mock_settings):

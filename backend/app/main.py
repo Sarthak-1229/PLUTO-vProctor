@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from fastapi import FastAPI, File, Form, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from backend.app.config import settings
@@ -45,11 +46,8 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     """Manage application startup and shutdown lifecycle cleanly."""
     logger.info(f"Starting {settings.APP_NAME} in {settings.ENVIRONMENT} mode...")
     settings.validate_runtime_safety()
-    try:
-        from backend.app.db.bootstrap import ensure_database_ready
-        ensure_database_ready()
-    except Exception as exc:
-        logger.warning(f"Database bootstrap warning: {exc}")
+    from backend.app.db.bootstrap import ensure_database_ready
+    ensure_database_ready()
     job_queue.start_workers()
     try:
         yield
@@ -113,7 +111,7 @@ class CatalystContextMiddleware(BaseHTTPMiddleware):
             if fwd_host and (".catalystappsail." in fwd_host or ".catalystserverless." in fwd_host):
                 fwd_proto = "https"
             origin = f"{fwd_proto}://{fwd_host}" if fwd_host else ""
-            if capture_catalyst_headers(request.headers, origin_url=origin):
+            if capture_catalyst_headers(request.headers, origin_url=origin) and settings.sqlite_stratus_sync_enabled:
                 ensure_stratus_db_restored_once()
         except Exception:
             pass
@@ -122,7 +120,8 @@ class CatalystContextMiddleware(BaseHTTPMiddleware):
 
         try:
             if (
-                request.method in {"POST", "PUT", "PATCH", "DELETE"}
+                settings.sqlite_stratus_sync_enabled
+                and request.method in {"POST", "PUT", "PATCH", "DELETE"}
                 and request.url.path.startswith("/api/")
                 and 200 <= response.status_code < 300
             ):
@@ -156,12 +155,14 @@ from backend.app.routers.candidate import router as candidate_router
 from backend.app.routers.candidate_roadmap import router as candidate_roadmap_router
 from backend.app.routers.interview import router as interview_router
 from backend.app.routers.jobs import router as jobs_router
+from backend.app.routers.market import router as market_router
 from backend.app.routers.question_sets import router as question_sets_router
 from backend.app.routers.report import router as report_router
 from backend.app.routers.resume import router as resume_router
 from backend.app.routers.resumes import router as resumes_router
 from backend.app.routers.rooms import router as rooms_router
 from backend.app.routers.settings import router as settings_router
+from backend.app.routers.worker_media import router as worker_media_router
 
 app.include_router(auth_router)
 app.include_router(candidate_router)
@@ -172,12 +173,14 @@ app.include_router(admin_rooms_router)
 app.include_router(rooms_router)
 app.include_router(question_sets_router)
 app.include_router(jobs_router)
+app.include_router(market_router)
 app.include_router(resume_router)
 app.include_router(resumes_router)
 app.include_router(interview_router)
 app.include_router(analysis_router)
 app.include_router(report_router)
 app.include_router(settings_router)
+app.include_router(worker_media_router)
 
 
 @app.post("/api/fixtures/save")
@@ -287,15 +290,26 @@ def readiness_check(request: Request):
     except Exception:
         catalyst_info = {}
 
-    return {
-        "status": "ready" if (db_ok and storage_ok) else "degraded",
+    from backend.app.services.health_telemetry import health_telemetry
+
+    llm_ready_ok = True
+    if getattr(settings, "REQUIRE_LLM_READY", False) and health_telemetry.llm_ok is False:
+        llm_ready_ok = False
+
+    is_ready = db_ok and storage_ok and llm_ready_ok
+    payload = {
+        "status": "ready" if is_ready else "degraded",
         "database": "connected" if db_ok else "unreachable",
         "storage": "available" if storage_ok else "missing",
+        "llm_ok": health_telemetry.llm_ok,
         "jobs_count": jobs_count,
         "questions_count": questions_count,
         "catalyst": catalyst_info,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+    if not llm_ready_ok:
+        return JSONResponse(status_code=503, content=payload)
+    return payload
 
 
 @app.get("/api/stratus/test-sync")
