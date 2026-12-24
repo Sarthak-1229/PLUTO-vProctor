@@ -3,6 +3,19 @@
 > Generated on branch `upgrade` (HEAD migration: `0012_market_perf_indexes`). Do **not** deploy to production until every blocker in §1 is cleared.
 
 ## 1. Pre-Deploy Blockers & Verification Status (Updated 2026-12-24)
+
+### Development deployment
+
+- [x] [Zoho Web Client](https://pluto-vproctor-60088200944.development.catalystserverless.in/app/index.html) redirected to [AppSail](https://plutovproctor.development.catalystappsail.in/) in headless Chromium. Both page loads rendered with zero console or page errors. The direct AppSail response included a CSP without `cdn.jsdelivr.net`.
+- [x] Public GETs to `/api/health`, `/api/ready`, `/api/auth/config` and `/api/market/roles` returned HTTP 200. Auth storage was `memory`. All three MediaPipe WASM resources returned HTTP 200, `application/wasm` and valid WASM magic bytes.
+- [ ] **BLOCKED** — The 25 distinct IDs matched the real role catalog. All 25 counts were zero with `market_data_available=false`, no timestamp and no sources. Treat counts as unavailable until an authorized import can be reconciled with stored postings.
+- [ ] **BLOCKED** — Confirm import isolation inside the deployed Python 3.10 process. Verify authenticated login, interview, upload, worker processing and report with an authorized staging account. Public GETs and mocked local browser tests only cover the public shell and local behavior.
+- [ ] **BLOCKED** — Provision managed PostgreSQL 16. Development uses ephemeral SQLite with Stratus snapshots. An external worker needs the shared database. Review dry-run counts and a backup before approving the production data copy and cutover.
+- [ ] **BLOCKED** — Deploy the worker with the shared database, matching worker signing secret and `WORKER_API_BASE_URL=https://plutovproctor.development.catalystappsail.in`. Confirm the admin heartbeat after deployment.
+- [ ] **Owner** — Update local Node.js from v24.13.0 to the requested v24.22.1 or later. Keep the candidate relevance model inactive until owner approval.
+
+### Release checks
+
 - [x] `gitleaks` full-history scan (109 commits) triaged: **4 hits are all NOT real keys** (3 test/doc placeholders + 1 SHA-256 manifest hash).
 - [x] `a257f28` answer-eval change reviewed; score-ordering verified under `force_fallback=True` (`99.2 > 63.5 > 0.2 > 0.0 >= 0.0`).
 - [x] Worker interrupted Range download & checksum mismatch unit tests verified locally (`test_p3_durable_jobs.py`).
@@ -11,9 +24,10 @@
 - [x] **VERIFIED (Live TCP interrupted download):** `6.29 MB` recording cut at `300 KB` resumed at byte `307200` (`206 Partial Content`) against Uvicorn + PG16 with SHA-256 match (`0.19s`).
 - [x] **VERIFIED (`grafana/k6` on PG16):** `market_api_bench.js` **`p95=107.17ms`** (`0%` err), `mixed_interview_start.js` **`p95=135.34ms`** (`0%` err), `browse.js` **`p95=397.23ms`** (`0%` err). Results in `docs/loadtest/POSTGRES_K6_RESULTS.md`.
 - [x] **MEASURED (local fixture RAM/time):** `fixture_synth_001.webm` (`15s`): video peak `155.4 MB` (`3.82s`), audio peak `473.8 MB` (`3.07s`); keep `WORKER_CONCURRENCY=1` on 2 GB containers.
-- [ ] **BLOCKED (host network throttle):** `backend/Dockerfile.worker` full image build (`deb.debian.org` `30 KB/s`, `files.pythonhosted.org` `91 KB/s`). Build on GitHub Actions CI or faster network to record final image size.
+- [x] Docker build checks and the local offline model smoke script passed. The new `worker-image` GitHub Actions job builds `backend/Dockerfile.worker` and runs the smoke script without networking or provider credentials.
+- [ ] **Pending CI** — Record `WORKER_IMAGE_BYTES`, `WORKER_MODELS_OK` and `WORKER_SMOKE_PEAK_RSS_KIB` from the PR run. The 2 GiB smoke run measures worker process peak RSS during model loading and a short inference. Measure a representative long interview separately.
 - [ ] **BLOCKED (owner):** Exposed old bootstrap admin password rotated in Catalyst, admin login reset, sessions revoked.
-- [ ] **BLOCKED (`storage/benchmarks/` missing):** Speech benchmark (`benchmark_ref.webm` + `.txt`) & ASR default recommendation.
+- [ ] **BLOCKED** — Supply `storage/benchmarks/benchmark_ref.webm` or `benchmark_ref.wav` and matching `benchmark_ref.txt`. Compare base.en, small.en and distil-large-v3 before recommending a default. Keep `base.en` active.
 - [ ] **BLOCKED (`DEEPGRAM_API_KEY` not set):** Deepgram live 30s smoke test (`scripts/smoke_deepgram_live.py`).
 - [ ] **BLOCKED (owner):** Zoho QuickML credit balance & RPM/billing confirmed (if switching `LLM_PROVIDER_ORDER=quickml,groq`).
 - [ ] **BLOCKED (owner):** TURN server credentials provisioned (`TURN_SERVER_URLS`, `TURN_SHARED_SECRET`).
@@ -37,7 +51,7 @@
 4. **Deploy Worker service** (`Dockerfile.worker`, Python 3.12) pointing to the same `DATABASE_URL`, `WORKER_API_BASE_URL`, and `WORKER_API_TOKEN_SECRET`.
 5. **Confirm heartbeat:** `GET /api/admin/health/detail` shows `worker_alive: true`, `worker_alert: null`, `llm_quota`, `deepgram_budget`, `shared_metrics`.
 6. **Verify `/metrics`** with `Authorization: Bearer $METRICS_TOKEN`.
-7. **Smoke test:** candidate login (verify zero `pluto_access_token` in `localStorage`), fake-mic/cam interview, upload, worker processing, report badge (`scoring_mode`, `asr_provider`), logout across two tabs.
+6. **Smoke test:** candidate login (verify zero `pluto_access_token` in `localStorage`), fake-mic/cam interview, upload, worker processing, report badge (`scoring_mode`, `asr_provider`), logout across two tabs.
 
 ## 3. Environment Variables Reference
 

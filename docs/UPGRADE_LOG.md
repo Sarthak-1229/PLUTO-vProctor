@@ -503,3 +503,25 @@ The inherited work included a candidate model and experiment notes. The figures 
   - `mixed_interview_start.js` (10 VUs, 15s, `80` reqs): `0.00%` errors, **`p95=135.34ms`** (`< 2500ms`: **PASS**).
   - `browse.js` (50 VUs, 15s, `1,236` reqs): `0.00%` errors, **`p95=397.23ms`** (`< 2000ms`: **PASS**).
   - PG16 `EXPLAIN ANALYZE`: postings index scan **`0.178 ms`**, trending skills **`0.240 ms`**.
+
+## 20. Hosted SQLite and worker verification (2026-12-24)
+
+GitHub already had `1e51c26` on `upgrade`. The first backend run at that revision had 357 passes, one failure and two skips. An existing test used separate databases for Alembic and the startup guard. An isolated reproduction also showed that an unstamped ORM-created SQLite snapshot could already contain the unique ingestion index.
+
+- `9cc0409` checks the existing SQLite index in revision 0010 before creating it. A conflicting definition stops startup. Tests cover empty and unstamped files, repeated starts, a conflicting index and the strict PostgreSQL path. The head stays at `0012_market_perf_indexes`.
+- `3784b56` adds a CI worker image build and an offline smoke run with one worker and a 2 GiB limit. Docker build checks passed with zero warnings. The local Python smoke loaded MediaPipe, produced a normalized 384-dimensional MiniLM embedding and exercised faster-whisper on one second of silence. Image size and Linux peak RSS await the CI job.
+- `924476c` records the existing squash commit as a parent on `upgrade`. The old branch tip and squash commit shared an identical tree. The merge preserved every file and resolved the 18 conflicts in the initial PR preview.
+
+| Local check | Result |
+| --- | --- |
+| Full backend rerun | 361 passed, 2 skipped, 0 failed, 19 warnings, exit 0 in 187.53 seconds |
+| Live PostgreSQL checks | Both skipped because TEST_POSTGRES_URL was absent. Section 19 records the earlier PostgreSQL run. |
+| Frontend | 37 passed, 0 failed, 0 skipped |
+| Vite | 1,966 modules, 18 JavaScript chunks, largest 210,910 bytes |
+| Local Playwright | 3 passed with installed Chromium and fake media. The first launch used an empty sandbox cache. The successful run used an isolated Vite preview. |
+
+The [development Web Client](https://pluto-vproctor-60088200944.development.catalystserverless.in/app/index.html) redirected to [AppSail](https://plutovproctor.development.catalystappsail.in/) in Chromium. Direct and redirected loads rendered with zero console and page errors. The direct response had CSP without jsDelivr. The three MediaPipe WASM binaries returned HTTP 200 with the correct MIME type and binary signature. Health, readiness, auth configuration and market roles returned HTTP 200. Auth storage was `memory`.
+
+All 25 unique family IDs matched the catalog. The API reported zero postings for every family, no sources, no timestamp and `market_data_available=false`. Live counts remain unverified. The checks used anonymous reads and did not run an import or call paid providers.
+
+The reference audio, transcript and Deepgram key were absent. No managed PostgreSQL URL, TURN configuration, QuickML balance confirmation or Adzuna permission was available. Provider order, live follow-ups, Whisper size, publishing and the active relevance model retain their prior settings. The [go-live checklist](deployment/GO_LIVE_CHECKLIST.md) tracks the owner inputs, staging tests, credential rotation and worker deployment.
