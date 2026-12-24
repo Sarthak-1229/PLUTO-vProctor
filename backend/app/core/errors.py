@@ -32,11 +32,11 @@ SECURITY_HEADERS: Dict[str, str] = {
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
     "Content-Security-Policy": (
         "default-src 'self'; "
-        "script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; "
+        "script-src 'self' 'wasm-unsafe-eval'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; "
         "media-src 'self' blob:; "
-        "connect-src 'self' ws: wss: https://cdn.jsdelivr.net blob:; "
+        "connect-src 'self' ws: wss: blob:; "
         "worker-src 'self' blob:; "
         "object-src 'none'; "
         "frame-ancestors 'none'; "

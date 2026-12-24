@@ -391,4 +391,64 @@ The inherited work included a candidate model and experiment notes. The figures 
 - **Vite patch upgrade:** `vite` `8.3.4` → `8.3.8` (`devDependencies` only); `npm audit` now reports **`0 vulnerabilities`**.
 - **`HF_HUB_OFFLINE` / `TOKENIZERS_PARALLELISM` audit:** Confirmed set **only** in `backend/tests/conftest.py` (0 hits in Dockerfiles, `config.py`, `docs/`, `catalyst*.json`, or `.env*`).
 
+---
+
+## 17. Final Phases B–F Completion & Audit Status Table (2026-12-24)
+
+### Phase B — P5 Realtime & Frontend Resilience (`41c40f9`, `eefd62a`, `ad369b7`)
+- **R-1:** All 8 `async def` handlers in `backend/app/routers/admin_rooms.py` offload sync SQLAlchemy work via `run_in_threadpool` with isolated `SessionLocal()` sessions.
+- **R-2:** RFC coturn REST API short-lived HMAC-SHA1 TURN credentials (`TURN_SHARED_SECRET`, `TURN_CREDENTIAL_TTL_SECONDS`) in `transport_adapter.py` and `room_service.py` (static fallback when unset; master secret never exposed).
+- **R-3:** Pinned MediaPipe WASM self-hosted in `frontend/public/mediapipe/wasm/`; `liveGazeDetector.js` points to `/mediapipe/wasm` (zero `@latest` CDN); `nginx.conf`, `nginx.staging.conf`, and `backend/app/core/errors.py` CSP updated (`cdn.jsdelivr.net` removed).
+- **R-4 & FE-6:** `BrowserSupportBanner.jsx` detects missing `SpeechRecognition` (non-blocking notice), missing `getUserMedia`/`MediaRecorder` (blocking notice), and offline state.
+- **FE-2:** `LiveInterviewRoom.jsx` adds pong timeout check (35s), exponential backoff reconnect (1s–15s, max 8), snapshot resync, and `ensureAccessToken()` after reload.
+- **FE-4 / FE-8 / FE-9:** `authFetch` adds 20s timeout + retry on idempotent `GET`/`HEAD` (`502`/`503`/`504`); `App.jsx` restores `screening` and `processing` steps on reload; per-route `<ErrorBoundary key={routeGuard.view}>`; `WaitingRoom.jsx` surfaces repeated polling errors; `ProcessingStep.jsx` handles `waiting_for_capacity`.
+- **Memory-only access token (`AUTH_TOKEN_STORAGE=memory|local`, default `memory`):** `BroadcastChannel('pluto_auth')` multi-tab login/logout sync, `navigator.locks` refresh race guard, `"session expired"` redirect to `/login?reason=expired`, instant rollback via `AUTH_TOKEN_STORAGE=local`.
+- **Code splitting:** All 18 JS chunks `< 500 kB` (largest `vendor-react` `206.0 KiB`, `index` `112.6 KiB` down from `573.7 kB`).
+- **Playwright E2E:** `frontend/playwright.config.js` + `frontend/e2e/smoke.spec.js` (fake cam/mic flags, zero `@latest` CDN, zero `pluto_access_token` in `localStorage`, two-tab `BroadcastChannel` login/logout). Result: **`3 passed, 0 failed`** (`4.3s`).
+
+### Phase C — Market API Performance (`588ab14`)
+- Migration **`0012_market_perf_indexes`** (`ix_job_postings_active_family_seen`, `ix_job_postings_active_seen`); round-trip verified & `EXPLAIN QUERY PLAN` verified.
+- Lock-free cache fast path + `ETag` / `Cache-Control` / `304 Not Modified`.
+- 3 × 100 concurrent requests (200 postings): **cold `p95=379.64ms` → `256.14ms`**, **warm1 `p95=179.58ms`**, **warm2 `p95=180.99ms`** (target `< 300ms`: **PASS**, down from `337–372ms` warm / `570.9ms` cold).
+
+### Phase D — Adzuna Attribution & Quota (`6d2323c`)
+- **`ADZUNA_PUBLISHING_ENABLED` kept `false`.** Added `ADZUNA_DAILY_CALL_BUDGET=250`, `ADZUNA_MAX_QUERIES_PER_RUN=18`, `SKIPPED_QUOTA` guard, HTTP `429` handling, and `source_attribution_policy()` (`https://www.adzuna.in`, min `116×23 px`).
+- Market API exposes `sources_enabled`, `market_data_available`, `adzuna_publishing_enabled`; UI displays `"Market data unavailable"` instead of zeros when no source is active.
+
+### Phase E — P7 Observability, Load Tests & Warnings (`86e898e`)
+- Prometheus `GET /metrics` (gated by `METRICS_TOKEN` or admin JWT), optional zero-cost `SENTRY_DSN` hook (`backend/app/core/observability.py`).
+- k6 load-test suite (`loadtest/browse.js`, `market_api_bench.js`, `mixed_interview_start.js`, `upload_chunked.js`, `ws_rooms.js`) + `loadtest/run_local_smoke.py`; results recorded in `docs/loadtest/LOCAL_RESULTS.md`.
+- Go-live checklist & deploy/rollback runbook in `docs/deployment/GO_LIVE_CHECKLIST.md`.
+- Fixed SQLite Python 3.12 datetime adapter warnings in `llm_budget.py` (`507` → **`19` warnings** total; remaining `18` SQLite warnings + `1` upstream FastAPI/Starlette `TestClient` warning).
+
+### Phase F — Final Hardening & `gitleaks` Full-History Scan
+- Full history scan (`109` commits): **`0` new leaks**. `4` legacy `generic-api-key` hits remain in prior history only (`backend/tests/test_bootstrap_and_spa.py:92`, `docs/STAGING_ENVIRONMENT_REFERENCE.md:103`, `docs/DEPLOYMENT_CONFIGURATION_REFERENCE.md:226`, `.agent/gsd-file-manifest.json:54`), plus the old bootstrap password in 5 pre-redaction commits (`e27afed`, `881becb`, `ff3cf7f`, `d330f64`, `6fcd78f`). Current tree redacted at `files/01_AUDIT_FINDINGS.md:14`.
+
+### Final Verification Counts
+- **Backend (`pytest backend\tests -q --tb=short`):** **`358 passed, 2 skipped, 0 failed, 19 warnings`** (`124.31s`). 2 skipped await `TEST_POSTGRES_URL` / Docker.
+- **Frontend (`npm --prefix frontend test`):** **`37 passed, 0 failed, 0 skipped`**.
+- **Vite build (`npm --prefix frontend run build`):** **Passed** (`1,966` modules, `1.05s`, all 18 JS chunks `< 500 kB`, largest `210.91 kB`).
+- **Playwright E2E:** **`3 passed, 0 failed`** (`4.3s`).
+- **`npm audit`:** **`0 vulnerabilities`**.
+- **Migrations:** `0004`–`0012` (`0012_market_perf_indexes` is HEAD).
+
+### Final Audit Status Table
+
+| Category / ID | Status | Commit / Evidence |
+|---|---|---|
+| **S-** (Security, secrets, auth tokens, worker HMAC) | **PARTIAL** | Current tree redacted (`6abd187`), worker HMAC isolated & negative-tested (`P3`), memory-only token default (`ad369b7`), CSP hardened (`eefd62a`). **Pending owner:** rotate old bootstrap password; 4 legacy `gitleaks` history hits (no rewrite). |
+| **D-** (Database, PostgreSQL 16, migrations `0004`–`0012`) | **PARTIAL** | PG pooling, SQLite→PG migration script, migrations `0004`–`0012` round-trip tested on SQLite (`588ab14`). **NOT VERIFIED:** live PostgreSQL 16 (`2` skipped tests; Docker missing). |
+| **U-** (Uploads, streaming, chunking, GDPR delete, caps) | **FIXED** | `8a59b21` + follow-ups: 200 MB video / 10 MB resume caps, 5 MB chunked upload with retry, disk guard, cleanup, recorder bitrate cap. |
+| **P-** (Durable worker queue, retries, circuit breaker, LLM/ASR budgets) | **FIXED** | `8257e75`–`68513c9`, `74b5772`, `956cdbd`, `a257f28`: Option B 1-call eval, shared DB counters, 8,000 TPM deferral + 2h ceiling, Deepgram credit reservation. **NOT VERIFIED:** live provider keys, Docker worker build, speech benchmark. |
+| **L-** (LLM & embedding resilience, L-3 ONNX MiniLM) | **FIXED** | `1bb5ce4`, `b9e801e`, `c411b1c`, `74b5772`: cloud bypasses Ollama, `scoring_mode`/`asr_provider` badges, ONNX MiniLM (Recall@5 `96.0%`), BM25 fix. **Pending owner:** candidate `.joblib` promotion & real-LLM calibration. |
+| **R-1** (`admin_rooms` async DB calls) | **FIXED** | `41c40f9`: all 8 `async def` handlers offload DB work via `run_in_threadpool` with isolated sessions. |
+| **R-2** (TURN credentials) | **FIXED (code) / NOT VERIFIED (provider)** | `41c40f9`: RFC coturn HMAC-SHA1 ephemeral creds implemented. **Pending owner:** TURN server account/URL/secret. |
+| **R-3** (Self-hosted pinned MediaPipe WASM & CSP) | **FIXED** | `eefd62a` + Phase F `errors.py`: `/mediapipe/wasm/`, zero `@latest` CDN, CSP updated in nginx & backend. |
+| **R-4** (`SpeechRecognition` detection notice) | **FIXED** | `ad369b7`: `BrowserSupportBanner.jsx` warns cleanly when absent. |
+| **R-5** (Playwright E2E tests) | **FIXED** | `ad369b7`: `frontend/e2e/smoke.spec.js` (`3 passed`, fake cam/mic flags). Live backend/staging E2E **NOT VERIFIED**. |
+| **J-1..J-4** (Real jobs API, no inline fetch, Adzuna, coverage) | **FIXED (code) / BLOCKED (Adzuna rights)** | `0009`–`0012`, `6d2323c`: zero outbound HTTP on user routes, durable `MARKET_INGEST`, 25 real families (23 supported), `ADZUNA_PUBLISHING_ENABLED=false`, `"Market data unavailable"` UI. **Pending owner:** Adzuna written permission & live import precision check. |
+| **BE-1..BE-4** (Concurrency, locks, BM25 fix, worker isolation) | **FIXED** | No sync lock across `await`, `BE-4` reference BM25 fix, `backend.app.main` import-safety verified for `worker` & `inline` on Python 3.12 (**Python 3.10 AppSail NOT VERIFIED**). |
+| **FE-1..FE-9** (Polling, WS resync, timeouts, CSP, reload restore, errors) | **FIXED** | `ad369b7`, `6d2323c`, `a257f28`: WS reconnect/resync, `authFetch` timeout/retry, offline banner, reload restore, error boundaries, `waiting_for_capacity`, chunk splitting `< 500 kB`. |
+| **P7** (Observability, load tests, checklist) | **FIXED (code) / NOT VERIFIED (staging k6)** | `86e898e`: `/metrics`, env-gated Sentry, 5 k6 scripts, `LOCAL_RESULTS.md`, `GO_LIVE_CHECKLIST.md`. Staging k6 runs await deploy. |
+
 
