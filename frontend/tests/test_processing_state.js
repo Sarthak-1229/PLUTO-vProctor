@@ -9,6 +9,11 @@ test('nextPollDelayMs backs off from 1.5s and caps at 5s', () => {
 })
 
 test('classifyAnalysisStatus maps delayed, failed, completed, and running accurately', () => {
+  const waitingCap = classifyAnalysisStatus({ state: 'waiting_for_capacity', status: 'WAITING_FOR_CAPACITY', message: 'waiting for scoring capacity' })
+  assert.equal(waitingCap.viewState, 'waiting_for_capacity')
+  assert.equal(waitingCap.terminal, false)
+  assert.match(waitingCap.message, /waiting for scoring capacity/i)
+
   const delayed = classifyAnalysisStatus({ state: 'delayed', status: 'DELAYED', message: 'queued, waiting for the processing service' })
   assert.equal(delayed.viewState, 'delayed')
   assert.equal(delayed.terminal, false)

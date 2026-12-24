@@ -457,6 +457,8 @@ class AnswerEvaluationService:
         db: Optional[Any] = None,
         session_id: Optional[str] = None,
         defer_on_rate_limit: bool = False,
+        force_fallback: bool = False,
+        fallback_reason: Optional[str] = None,
     ) -> tuple[Dict[str, Dict[str, Any]], Optional[BatchedSummaryPayload]]:
         """Option B: grade all technical answers AND generate report summary in ONE LLM call.
 
@@ -504,7 +506,7 @@ class AnswerEvaluationService:
         llm_items_by_id: Dict[str, BatchedRubricItem] = {}
         batched_summary: Optional[BatchedSummaryPayload] = None
 
-        if eligible_blocks:
+        if eligible_blocks and not force_fallback:
             system_prompt = (
                 "You are a strict, objective technical interview evaluator and hiring manager. "
                 "Evaluate all items below and produce ONE JSON object with per-answer scores (0-10) "
@@ -599,13 +601,18 @@ class AnswerEvaluationService:
                         "communication_clarity": round(min(100.0, max(20.0, algo_res["embedding_similarity"] * 100.0)), 1),
                         "keyword_recall": algo_res["keyword_recall"],
                     },
-                    "feedback": f"Algorithmic evaluation: {len(algo_res['matched_keywords'])} of {len(exp_kw)} core concepts mentioned.",
+                    "feedback": (
+                        f"Algorithmic fallback ({fallback_reason}): {len(algo_res['matched_keywords'])} of {len(exp_kw)} core concepts mentioned."
+                        if fallback_reason
+                        else f"Algorithmic evaluation: {len(algo_res['matched_keywords'])} of {len(exp_kw)} core concepts mentioned."
+                    ),
                     "reference_answer": ref_ans,
                     "matched_keywords": algo_res["matched_keywords"],
                     "missed_keywords": algo_res["missed_keywords"],
                     "embedding_similarity": algo_res["embedding_similarity"],
                     "bm25_reference_score": algo_res.get("bm25_reference_score", 0.0),
                     "scoring_mode": "fallback",
+                    "fallback_reason": fallback_reason,
                 }
 
         return results_by_id, batched_summary

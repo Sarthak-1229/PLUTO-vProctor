@@ -88,6 +88,8 @@ class AnalysisService:
         video_path_override: Optional[Path] = None,
         progress_hook: Optional[Any] = None,
         defer_on_rate_limit: Optional[bool] = None,
+        force_fallback_scoring: bool = False,
+        fallback_reason: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Run video and audio pipelines concurrently and commit derived rows idempotently in ONE transaction."""
         from backend.app.services.llm_budget import LLMQuotaTransientError
@@ -336,7 +338,9 @@ class AnalysisService:
                         role_title=role_title,
                         db=db,
                         session_id=session_id,
-                        defer_on_rate_limit=should_defer_quota,
+                        defer_on_rate_limit=should_defer_quota and not force_fallback_scoring,
+                        force_fallback=force_fallback_scoring,
+                        fallback_reason=fallback_reason,
                     )
                     for item_key, sq_obj in tech_sq_by_id.items():
                         sq_obj.answer_score = scores_map[item_key]
@@ -347,6 +351,8 @@ class AnalysisService:
             asr_provider_used = str(audio_res.get("provider_name") or settings.ASR_PROVIDER or "unknown")
             details_copy = dict(session.screening_details) if isinstance(session.screening_details, dict) else {}
             details_copy["asr_provider"] = asr_provider_used
+            if fallback_reason:
+                details_copy["scoring_fallback_reason"] = fallback_reason
             session.screening_details = details_copy
             session.interview_status = "ANALYZED"
             if settings.PROCESSING_MODE == "worker":

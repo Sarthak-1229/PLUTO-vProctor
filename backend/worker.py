@@ -269,20 +269,39 @@ def process_claimed_job(job_id: str, session_id: Optional[str], *, worker_id: st
             complete_job(cdb, job_id, duration_seconds=duration)
         logger.info("Worker %s completed job %s (session=%s) in %.2fs", worker_id, job_id, session_id, duration)
     except LLMQuotaTransientError as q_exc:
-        logger.info(
-            "Worker %s deferring job %s (session=%s) for %ds due to LLM rate limit (%s)",
-            worker_id,
-            job_id,
-            session_id,
-            q_exc.retry_after_seconds,
-            q_exc.reason,
-        )
         with SessionLocal() as fdb:
-            defer_job_for_quota(
+            _deferred_job, ceiling_hit = defer_job_for_quota(
                 fdb,
                 job_id,
                 delay_seconds=q_exc.retry_after_seconds,
                 reason=q_exc.reason,
+            )
+        if ceiling_hit:
+            fallback_reason = f"LLM scoring capacity ceiling reached ({q_exc.reason}); fell back to algorithmic scoring"
+            logger.warning("Worker %s job %s hit quota deferral ceiling; running Layer-3 fallback.", worker_id, job_id)
+            asyncio.run(
+                analysis_service.run_analysis(
+                    session_id,
+                    video_path_override=video_path,
+                    progress_hook=_progress_hook,
+                    defer_on_rate_limit=False,
+                    force_fallback_scoring=True,
+                    fallback_reason=fallback_reason,
+                )
+            )
+            from backend.app.services.llm_budget import increment_shared_metric
+            duration = time.monotonic() - started
+            with SessionLocal() as cdb:
+                increment_shared_metric(cdb, "llm_quota_ceiling_fallback_total")
+                complete_job(cdb, job_id, duration_seconds=duration)
+        else:
+            logger.info(
+                "Worker %s deferring job %s (session=%s) for %ds due to LLM rate limit (%s)",
+                worker_id,
+                job_id,
+                session_id,
+                q_exc.retry_after_seconds,
+                q_exc.reason,
             )
     except Exception as exc:
         logger.exception("Worker %s failed job %s (session=%s): %s", worker_id, job_id, session_id, exc)

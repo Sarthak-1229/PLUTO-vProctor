@@ -36,6 +36,13 @@ export function classifyAnalysisStatus(payload) {
       message: payload.message || 'Analysis stalled. Please retry.',
     }
   }
+  if (state === 'waiting_for_capacity') {
+    return {
+      viewState: 'waiting_for_capacity',
+      terminal: false,
+      message: payload.message || 'waiting for scoring capacity',
+    }
+  }
   if (state === 'delayed') {
     return {
       viewState: 'delayed',

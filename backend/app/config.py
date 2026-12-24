@@ -198,6 +198,8 @@ class Settings(BaseSettings):
     GROQ_FREE_RPD_LIMIT: int = Field(default=100, ge=1, le=100000)
     GROQ_FREE_TPM_LIMIT: int = Field(default=8000, ge=100, le=10000000)
     GROQ_FREE_TPD_LIMIT: int = Field(default=200000, ge=1000, le=100000000)
+    LLM_QUOTA_MAX_DEFERRALS: int = Field(default=60, ge=1, le=500)
+    LLM_QUOTA_MAX_DEFERRAL_SECONDS: int = Field(default=7200, ge=60, le=86400)  # 2h ceiling -> Layer-3 fallback
     REQUIRE_LLM_READY: bool = False
     EMBEDDING_BACKEND: Literal["auto", "torch", "onnx", "tfidf"] = "auto"
     MAX_INTERVIEWS_PER_USER_PER_DAY: int = Field(default=10, ge=0, le=500)

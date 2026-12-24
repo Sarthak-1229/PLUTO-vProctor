@@ -332,7 +332,8 @@ The inherited work included a candidate model and experiment notes. The figures 
 | Confirm Zoho QuickML credit balance & RPM/billing | **Pending owner** | Keep `LLM_PROVIDER_ORDER=groq` until confirmed in Catalyst Console. |
 | Approve `answer_relevance_model.candidate.joblib` promotion | **Pending owner** | Legacy model stays active (BM25 slot `0.0`) until approved. |
 | Adzuna written permission + API keys | **Pending owner** | Keep `ADZUNA_PUBLISHING_ENABLED=false` until Adzuna confirms public counts/trends rights in writing. |
-| Real recording path for Whisper benchmark + Deepgram 30s test | **Pending owner (Step 4)** | `storage/benchmarks/` is missing. Place `benchmark_ref.webm` (or `.wav`) and `benchmark_ref.txt` there so Whisper (`base.en` vs `small.en` vs `distil-large-v3`) and the ≤30s Deepgram smoke test can run. |
+| Real recording path for Whisper benchmark + Deepgram 30s test | **Pending owner (Step 4)** | Speech benchmark pending: `benchmark_ref.webm` and `.txt` in `storage/benchmarks/`. |
+| Real-LLM scoring calibration | **Pending owner** | Real-LLM scoring calibration: with a real key, score a small set of answers and compare batched vs per-answer. Not verified yet. |
 
 ---
 
@@ -384,5 +385,10 @@ The inherited work included a candidate model and experiment notes. The figures 
   - Added opt-in `scripts/smoke_deepgram_live.py` (max 30.0s WAV clip cap, skipped in CI, never prints keys, prints word timestamps, fillers, and estimated USD cost).
   - Parameterized `test_worker_mode_app_import_does_not_load_heavy_ml_libs` for both `worker` and `inline` modes: neither imports `av`, `cv2`, `mediapipe`, or `faster_whisper` (Python 3.12 local). Real Python 3.10 verification on AppSail: run `python3.10 -c "import sys, backend.app.main; assert not [m for m in ('av','cv2','mediapipe','faster_whisper') if m in sys.modules]"` inside AppSail build/startup shell or hit `/api/ready` after deploy.
 - **Verification Counts:** Backend `348 passed, 2 skipped, 0 failed, 501 warnings` (`125.40s`); Frontend `36 passed, 0 failed, 0 skipped` (`307.42ms`); Vite build passed (`1,966` modules, `1.27s`, largest chunk `573.46 kB`).
+
+### Phase A Close-Out (2026-12-24)
+- **Quota deferral ceiling:** Added `LLM_QUOTA_MAX_DEFERRALS=60` and `LLM_QUOTA_MAX_DEFERRAL_SECONDS=7200` (2h default). Once hit, `defer_job_for_quota(...)` triggers Layer-3 fallback with `scoring_mode="fallback"` and visible `fallback_reason` / `scoring_fallback_reason` (`llm_quota_ceiling_fallback_total`). While deferred, `build_status_payload` and `processingState.js` report `state="waiting_for_capacity"` / `"waiting for scoring capacity"`.
+- **Vite patch upgrade:** `vite` `8.3.4` → `8.3.8` (`devDependencies` only); `npm audit` now reports **`0 vulnerabilities`**.
+- **`HF_HUB_OFFLINE` / `TOKENIZERS_PARALLELISM` audit:** Confirmed set **only** in `backend/tests/conftest.py` (0 hits in Dockerfiles, `config.py`, `docs/`, `catalyst*.json`, or `.env*`).
 
 

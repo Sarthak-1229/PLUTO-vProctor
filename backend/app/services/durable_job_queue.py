@@ -278,18 +278,75 @@ def fail_job(db: Session, job_id: str, error_msg: str) -> Optional[ProcessingJob
     return job
 
 
+def check_quota_deferral_ceiling(db: Session, job_id: str) -> tuple[bool, str]:
+    """Return (ceiling_hit, reason) if a job has exceeded max quota deferrals or total wait time."""
+    job = db.query(ProcessingJob).filter(ProcessingJob.id == job_id).first()
+    if job is None:
+        return False, ""
+    meta = dict(job.payload_json) if isinstance(job.payload_json, dict) else {}
+    count = int(meta.get("quota_defer_count", 0))
+    first_iso = meta.get("quota_first_deferred_at")
+    max_count = int(getattr(settings, "LLM_QUOTA_MAX_DEFERRALS", 60))
+    max_secs = int(getattr(settings, "LLM_QUOTA_MAX_DEFERRAL_SECONDS", 7200))
+    if count >= max_count:
+        return True, f"max_deferrals_reached ({count}/{max_count})"
+    if first_iso:
+        try:
+            first_dt = datetime.datetime.fromisoformat(str(first_iso))
+            elapsed = (_utcnow_naive() - first_dt).total_seconds()
+            if elapsed >= max_secs:
+                return True, f"max_deferral_time_reached ({int(elapsed)}s/{max_secs}s)"
+        except Exception:
+            pass
+    return False, ""
+
+
 def defer_job_for_quota(
     db: Session,
     job_id: str,
     *,
     delay_seconds: int,
     reason: str,
-) -> Optional[ProcessingJob]:
-    """Re-queue a job after a transient per-minute LLM quota block without burning crash attempts."""
+) -> tuple[Optional[ProcessingJob], bool]:
+    """Re-queue a job after a transient per-minute LLM quota block without burning crash attempts.
+
+    Returns `(job, ceiling_hit)`. When `ceiling_hit` is True, the caller MUST fall back to Layer-3
+    deterministic scoring instead of deferring forever.
+    """
     now = _utcnow_naive()
     job = db.query(ProcessingJob).filter(ProcessingJob.id == job_id).first()
     if job is None:
-        return None
+        return None, False
+
+    meta = dict(job.payload_json) if isinstance(job.payload_json, dict) else {}
+    count = int(meta.get("quota_defer_count", 0))
+    first_iso = meta.get("quota_first_deferred_at")
+    max_count = int(getattr(settings, "LLM_QUOTA_MAX_DEFERRALS", 60))
+    max_secs = int(getattr(settings, "LLM_QUOTA_MAX_DEFERRAL_SECONDS", 7200))
+
+    elapsed = 0.0
+    if first_iso:
+        try:
+            first_dt = datetime.datetime.fromisoformat(str(first_iso))
+            elapsed = max(0.0, (now - first_dt).total_seconds())
+        except Exception:
+            elapsed = 0.0
+    else:
+        first_iso = now.isoformat()
+
+    if count >= max_count or elapsed >= max_secs:
+        job.last_error = f"LLMQuotaCeilingReached: {reason} (deferrals={count}, elapsed={int(elapsed)}s)"[:2000]
+        job.stage = "Scoring capacity ceiling reached — falling back to algorithmic scoring"
+        job.updated_at = now
+        db.commit()
+        db.refresh(job)
+        return job, True
+
+    meta["quota_defer_count"] = count + 1
+    meta["quota_first_deferred_at"] = first_iso
+    meta["quota_last_reason"] = str(reason)[:80]
+    job.payload_json = meta
+
     wait_s = max(5, min(120, int(delay_seconds)))
     job.attempts = max(0, int(job.attempts) - 1)
     job.status = "RETRYING"
@@ -297,11 +354,11 @@ def defer_job_for_quota(
     job.locked_at = None
     job.run_after = now + datetime.timedelta(seconds=wait_s)
     job.last_error = f"LLMQuotaTransientError: {reason}"[:2000]
-    job.stage = f"Waiting for LLM rate-limit window ({reason}, retry in {wait_s}s)"
+    job.stage = "waiting for scoring capacity"
     job.updated_at = now
     db.commit()
     db.refresh(job)
-    return job
+    return job, False
 
 
 def release_job_lock(db: Session, job_id: str) -> None:
@@ -523,18 +580,28 @@ def build_status_payload(db: Session, session_id: str) -> Optional[Dict[str, Any
 
     mode = (settings.PROCESSING_MODE or "inline").strip().lower()
     worker_ok = True if mode == "inline" else is_worker_alive(db)
-    is_delayed = job.status in ("QUEUED", "RETRYING") and not worker_ok
-
-    state = "delayed" if is_delayed else job.status.lower()
-    message = (
-        "queued, waiting for the processing service"
-        if is_delayed
-        else job.stage
+    is_quota_waiting = (
+        job.status == "RETRYING"
+        and "LLMQuotaTransientError" in str(job.last_error or "")
     )
+    is_delayed = job.status in ("QUEUED", "RETRYING") and not worker_ok and not is_quota_waiting
+
+    if is_quota_waiting:
+        state = "waiting_for_capacity"
+        message = "waiting for scoring capacity"
+    elif is_delayed:
+        state = "delayed"
+        message = "queued, waiting for the processing service"
+    else:
+        state = job.status.lower()
+        message = job.stage
     eta_seconds = None
     if job.status == "RUNNING":
         remaining = max(0.0, 1.0 - (job.percent / 100.0))
         eta_seconds = int(round(remaining * 45))
+    elif is_quota_waiting and job.run_after is not None:
+        now = _utcnow_naive()
+        eta_seconds = max(5, int(round((job.run_after - now).total_seconds())))
     elif job.status in ("QUEUED", "RETRYING") and worker_ok:
         eta_seconds = 60
 
@@ -542,8 +609,8 @@ def build_status_payload(db: Session, session_id: str) -> Optional[Dict[str, Any
         "session_id": session_id,
         "job_id": job.id,
         "state": state,
-        "status": "DELAYED" if is_delayed else job.status,
-        "overall_status": "DELAYED" if is_delayed else job.status,
+        "status": "WAITING_FOR_CAPACITY" if is_quota_waiting else ("DELAYED" if is_delayed else job.status),
+        "overall_status": "WAITING_FOR_CAPACITY" if is_quota_waiting else ("DELAYED" if is_delayed else job.status),
         "stage": message,
         "message": message,
         "percent": int(job.percent),

@@ -445,6 +445,90 @@ def test_tpm_8000_limit_defers_concurrent_interviews_via_durable_queue(monkeypat
         db.close()
 
 
+def test_quota_deferral_ceiling_falls_back_to_layer3_and_status_message(monkeypatch):
+    """After max deferral count or 2h ceiling, worker falls back to Layer-3 with scoring_mode='fallback'
+    and a visible reason. While deferred, build_status_payload reports 'waiting for scoring capacity'."""
+    from backend.app.db.database import SessionLocal
+    from backend.app.db.models import InterviewReport, ProcessingJob, ProctoringEvent
+    from backend.app.services.durable_job_queue import build_status_payload, claim_next_job, defer_job_for_quota, enqueue_job
+    from backend.worker import process_claimed_job
+
+    monkeypatch.setattr(settings, "LLM_ENDPOINT", "https://api.groq.com/openai/v1")
+    monkeypatch.setattr(settings, "LLM_API_KEY", "test-groq-key")
+    monkeypatch.setattr(settings, "LLM_MODEL", "qwen/qwen3.8-27b")
+    monkeypatch.setattr(settings, "LLM_PROVIDER_ORDER", "groq")
+    monkeypatch.setattr(settings, "LLM_BATCHED_MODE", True)
+    monkeypatch.setattr(settings, "LLM_QUOTA_MAX_DEFERRALS", 2)
+    monkeypatch.setattr(settings, "LLM_QUOTA_MAX_DEFERRAL_SECONDS", 7200)
+    monkeypatch.setattr(settings, "GROQ_FREE_RPM_LIMIT", 1)
+    monkeypatch.setattr(settings, "GROQ_FREE_RPD_LIMIT", 100)
+    monkeypatch.setattr(settings, "GROQ_FREE_TPM_LIMIT", 8000)
+    monkeypatch.setattr(settings, "GROQ_FREE_TPD_LIMIT", 200000)
+    monkeypatch.setattr(settings, "WORKER_API_BASE_URL", "")
+    monkeypatch.setattr(settings, "PROCESSING_MODE", "worker")
+
+    db = SessionLocal()
+    sid = "sess_defer_ceiling"
+    try:
+        db.query(ProcessingJob).delete(synchronize_session=False)
+        db.query(LLMUsageLog).delete(synchronize_session=False)
+        job = db.query(Job).first()
+        q = Question(id="q_defer_ceil", question="What is ACID?", answer="Atomicity Consistency Isolation Durability.", split="train", domain="Databases", spoken_ok=True, expected_keywords=["acid"])
+        db.merge(q)
+        db.add(InterviewSession(id=sid, job_id=job.id, candidate_name="Ceil User", interview_status="RECORDED", screening_fit=70.0))
+        db.add(SessionQuestion(session_id=sid, question_id=q.id, order_index=0, transcript="ACID guarantees atomicity consistency isolation and durability."))
+        db.commit()
+
+        pjob = enqueue_job(db, sid)
+        j1, hit1 = defer_job_for_quota(db, pjob.id, delay_seconds=30, reason="rpm_limit")
+        assert hit1 is False and j1.payload_json["quota_defer_count"] == 1
+        st = build_status_payload(db, sid)
+        assert st["state"] == "waiting_for_capacity"
+        assert st["message"] == "waiting for scoring capacity"
+        assert st["status"] == "WAITING_FOR_CAPACITY"
+
+        j2, hit2 = defer_job_for_quota(db, pjob.id, delay_seconds=30, reason="rpm_limit")
+        assert hit2 is False and j2.payload_json["quota_defer_count"] == 2
+
+        # Next attempt hits ceiling during worker processing -> Layer-3 fallback & COMPLETED
+        record_llm_usage(db, provider="groq", model="qwen/qwen3.8-27b", input_tokens=200, output_tokens=100, status="ok")
+        j2.run_after = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(seconds=1)
+        db.commit()
+        claimed = claim_next_job(db, "wrk-ceil")
+        assert claimed is not None
+
+        fake_algo = {
+            "algorithmic_score": 66.0,
+            "keyword_recall": 1.0,
+            "matched_keywords": ["acid"],
+            "missed_keywords": [],
+            "embedding_similarity": 0.82,
+            "bm25_reference_score": 1.5,
+        }
+        with patch.object(answer_eval_service, "evaluate_answer_algorithmic", return_value=fake_algo):
+            process_claimed_job(claimed.id, sid, worker_id="wrk-ceil")
+
+        db.expire_all()
+        final_job = db.query(ProcessingJob).filter_by(id=pjob.id).first()
+        final_sess = db.query(InterviewSession).filter_by(id=sid).first()
+        final_sq = db.query(SessionQuestion).filter_by(session_id=sid).first()
+        assert final_job.status == "COMPLETED"
+        assert final_sq.answer_score["scoring_mode"] == "fallback"
+        assert "ceiling" in (final_sq.answer_score.get("fallback_reason") or "").lower()
+        assert "ceiling" in (final_sess.screening_details.get("scoring_fallback_reason") or "").lower()
+        assert get_shared_metrics(db).get("llm_quota_ceiling_fallback_total", 0) >= 1
+    finally:
+        db.query(ProcessingJob).filter_by(session_id=sid).delete()
+        db.query(ProctoringEvent).filter_by(session_id=sid).delete()
+        db.query(InterviewReport).filter_by(session_id=sid).delete()
+        db.query(SessionQuestion).filter_by(session_id=sid).delete()
+        db.query(InterviewSession).filter_by(id=sid).delete()
+        db.query(LLMUsageLog).delete(synchronize_session=False)
+        db.query(Question).filter_by(id="q_defer_ceil").delete()
+        db.commit()
+        db.close()
+
+
 def test_rpm_limit_raises_transient_error_when_defer_enabled(isolated_db, monkeypatch):
     from backend.app.services.llm_budget import LLMQuotaTransientError
 
