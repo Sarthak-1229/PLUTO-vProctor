@@ -321,10 +321,10 @@ def test_market_reads_release_connections_before_serialization(market_db):
         return db
 
     for read in (
-        lambda: list_market_roles(None, None, None, sessions),
-        lambda: get_role_detail("backend-developer", sessions),
-        lambda: list_role_postings("backend-developer", None, None, None, 1, 10, sessions),
-        lambda: trending_skills(10, sessions),
+        lambda: list_market_roles(None, None, None, None, sessions),
+        lambda: get_role_detail(None, "backend-developer", sessions),
+        lambda: list_role_postings(None, "backend-developer", None, None, None, 1, 10, sessions),
+        lambda: trending_skills(None, 10, sessions),
     ):
         assert asyncio.run(read()).status_code == 200
         assert not opened[-1].in_transaction()

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import collections
 import datetime
+import hashlib
 import json
 import logging
 import statistics
@@ -47,7 +48,7 @@ logger = logging.getLogger("pluto.market_service")
 
 _CACHE_LOCK = threading.Lock()
 _CACHE_TTL_SEC = 300.0  # 5 minutes
-_RESPONSE_CACHE: Dict[tuple, Tuple[float, bytes]] = {}
+_RESPONSE_CACHE: Dict[tuple, Tuple[float, bytes, str]] = {}
 
 
 def _utcnow_naive() -> datetime.datetime:
@@ -59,20 +60,27 @@ def clear_market_cache() -> None:
         _RESPONSE_CACHE.clear()
 
 
-def get_cached_market_response(key: tuple) -> Optional[bytes]:
+def get_cached_market_entry(key: tuple) -> Optional[Tuple[bytes, str]]:
     now = time.monotonic()
     with _CACHE_LOCK:
         entry = _RESPONSE_CACHE.get(key)
         if entry and entry[0] > now:
-            return entry[1]
+            return entry[1], entry[2]
     return None
 
 
-def cache_market_response(key: tuple, val: bytes) -> None:
+def get_cached_market_response(key: tuple) -> Optional[bytes]:
+    entry = get_cached_market_entry(key)
+    return entry[0] if entry is not None else None
+
+
+def cache_market_response(key: tuple, val: bytes, etag: Optional[str] = None) -> str:
+    tag = etag or f'"{hashlib.sha256(val).hexdigest()[:16]}"'
     with _CACHE_LOCK:
         if len(_RESPONSE_CACHE) > 256:
             _RESPONSE_CACHE.clear()
-        _RESPONSE_CACHE[key] = (time.monotonic() + _CACHE_TTL_SEC, val)
+        _RESPONSE_CACHE[key] = (time.monotonic() + _CACHE_TTL_SEC, val, tag)
+    return tag
 
 
 def _load_domain_question_counts() -> Dict[str, int]:
