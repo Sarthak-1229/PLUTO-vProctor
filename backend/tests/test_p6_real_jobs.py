@@ -91,6 +91,7 @@ def test_provider_errors_do_not_expose_urls(market_db, monkeypatch, caplog, sour
         monkeypatch.setattr(settings, field, marker)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request",
                         lambda self, request: httpx.Response(401, request=request))
+    monkeypatch.setattr("backend.app.services.job_sources.time.sleep", lambda _s: None)
     source = source_type()
     with caplog.at_level(logging.INFO):
         result = ingest_market_jobs(market_db, sources=[source], queries=[{"what": "developer"}])

@@ -132,22 +132,23 @@ def test_quickml_invalid_response_handling(mock_settings):
     client = LLMClient()
 
     async def _run():
-        # 1. Non-200 HTTP response
-        with patch.object(httpx.AsyncClient, "post") as mock_post:
-            mock_resp = MagicMock()
-            mock_resp.status_code = 500
-            mock_post.return_value = mock_resp
-            res_err = await client._try_quickml_async("sys", "user", SampleRubric)
-            assert res_err is None
+        with patch("backend.app.services.llm_client.asyncio.sleep", new=AsyncMock(return_value=None)):
+            # 1. Non-200 HTTP response
+            with patch.object(httpx.AsyncClient, "post") as mock_post:
+                mock_resp = MagicMock()
+                mock_resp.status_code = 500
+                mock_post.return_value = mock_resp
+                res_err = await client._try_quickml_async("sys", "user", SampleRubric)
+                assert res_err is None
 
-        # 2. Malformed JSON content
-        with patch.object(httpx.AsyncClient, "post") as mock_post:
-            mock_resp = MagicMock()
-            mock_resp.status_code = 200
-            mock_resp.json.return_value = {"choices": [{"message": {"content": "INVALID NOT JSON"}}]}
-            mock_post.return_value = mock_resp
-            res_bad = await client._try_quickml_async("sys", "user", SampleRubric)
-            assert res_bad is None
+            # 2. Malformed JSON content
+            with patch.object(httpx.AsyncClient, "post") as mock_post:
+                mock_resp = MagicMock()
+                mock_resp.status_code = 200
+                mock_resp.json.return_value = {"choices": [{"message": {"content": "INVALID NOT JSON"}}]}
+                mock_post.return_value = mock_resp
+                res_bad = await client._try_quickml_async("sys", "user", SampleRubric)
+                assert res_bad is None
 
     asyncio.run(_run())
 
