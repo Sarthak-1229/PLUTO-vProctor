@@ -476,3 +476,30 @@ The inherited work included a candidate model and experiment notes. The figures 
 - **Scope (11 files):** Committed the Phase A close-out work (`config.py`, `analysis_service.py`, `answer_eval_service.py`, `durable_job_queue.py`, `worker.py`, `test_step3_llm_budget_option_b.py`, `UPGRADE_LOG.md`, `frontend/package*.json` Vite `8.3.4 → 8.3.8`, `processingState.js`, `test_processing_state.js`).
 - **What changed in answer evaluation:** Added optional `force_fallback: bool = False` and `fallback_reason: Optional[str] = None` to `evaluate_interview_batched(...)` (and threaded through `analysis_service.run_analysis(...)`). When `force_fallback=True`, it skips the LLM call and records `scoring_mode="fallback"` with `fallback_reason` in both `answer_score` and `session.screening_details["scoring_fallback_reason"]`. **Zero change** to scoring weights, 60/40 blend, off-topic gate (`< 0.25`), or algorithmic relevance math.
 - **Score-ordering guarantee:** Protected by `backend/tests/test_phase_d_monotonic_scoring.py::test_monotonic_answer_grading_sanity` **and** verified directly under `force_fallback=True`: `Reference=99.2 > Partial=63.5 > Vague=0.2 > Off-topic=0.0 >= Empty=0.0` (**PASS**).
+
+---
+
+## 19. Live Docker PostgreSQL 16, `grafana/k6`, Interrupted Download & Worker Sizing (2026-12-24)
+
+- **Docker Engine Discovered:** `Docker 29.10.2` running at `C:\Users\Sarthak\AppData\Local\Programs\DockerDesktop\resources\bin\docker.exe` (`16 CPUs`, `~2.0 GB RAM` VM).
+- **Item 1 — Live PostgreSQL `16.16` (`postgres:16-alpine`): VERIFIED**
+  - `alembic upgrade head` (`→ 0012_market_perf_indexes`) + `alembic check` (`No new upgrade operations detected`): **PASS**.
+  - `0008 → 0012 → 0008 → 0012` downgrade/upgrade round-trip WITH live sessionless `MARKET_INGEST` row (`mjob_pg_test`, `payload_json={"test": true}`): archived cleanly into `alembic_0009_sessionless_jobs` and restored verbatim on re-upgrade: **PASS**.
+  - Offline `0009` `DO $$ ... to_regclass(...) ... END $$` PL/pgSQL block executed directly in `psql`: **PASS (`DO`)**.
+  - Both previously skipped live PostgreSQL tests (`test_alembic_upgrade_live_postgresql`, `test_postgres_migration_script_live_roundtrip`): **6/6 PASS** after fixing stale `resumes` column names in `test_p1_database.py` (`stored_key`/`size_bytes`/`is_default` → `storage_key`/`file_size_bytes`/`is_active`).
+  - `scripts/migrate_sqlite_to_postgres.py` (dry-run + real `--truncate` on a copy of `backend/app/pluto.db`): **exact match across all 33 tables** (`questions: 1799/1799`, `jobs: 18/18`, `sessions: 16/16`, `proctoring_events: 108/108`, `reports: 5/5`, `session_questions: 96/96`, `users: 3/3`, `companies: 6/6`, `candidate_profiles: 2/2`).
+- **Item 2 — Worker Build, Sizing & Live Interrupted Download: PARTIAL**
+  - **Live interrupted Range download resume (Uvicorn + PG16):** **VERIFIED (`LIVE_RANGE_RESUME_OK`)** — `6,291,460` bytes, mid-stream TCP reset injected at `300 KB`, resumed at exact byte `307200` (`206 Partial Content`), SHA-256 match `True`, `0.19s`.
+  - **`backend/Dockerfile.worker` optimization:** Removed unused `ffmpeg` (PyAV bundles FFmpeg libs) and `build-essential` (all `requirements-worker.txt` deps ship prebuilt wheels).
+  - **Docker image build (`docker build -f backend/Dockerfile.worker`):** **BLOCKED** by host network throttling inside Docker (`deb.debian.org`: `30 KB/s`, `files.pythonhosted.org`: `91 KB/s`; `huggingface.co`: `900 KB/s`). Build on GitHub Actions CI or a faster network to capture final image size.
+  - **Local artifact sizes & fixture run (`fixture_synth_001.webm`, `15.0s`, `220.2 KB`):**
+    - `face_landmarker.task`: `3.58 MB` · `minilm_onnx/model.onnx`: `86.22 MB` · `tokenizer.json`: `0.44 MB`.
+    - Idle `14.9 MB` → After video `rss=152.3 MB, peak=155.4 MB (3.82s)` → After audio (`faster_whisper base.en int8`) `rss=328.1 MB, peak=473.8 MB (3.07s)`.
+    - **`WORKER_CONCURRENCY` recommendation:** Keep **`WORKER_CONCURRENCY=1`** on 2 GB containers (safe headroom with ONNX MiniLM + long video buffers); `2` only on 4 GB+.
+- **Item 3 — Speech Benchmarks (`storage/benchmarks/`) & Deepgram 30s Smoke Test: BLOCKED**
+  - `storage/benchmarks/` is missing; `DEEPGRAM_API_KEY` is not set in Process/User/Machine env.
+- **Item 4 — `grafana/k6` Load Tests on Live PostgreSQL `16.16`: VERIFIED** (recorded in `docs/loadtest/POSTGRES_K6_RESULTS.md`):
+  - `market_api_bench.js` (50 VUs, 20s, `4,331` reqs): `0.00%` errors, **`p95=107.17ms`** (`< 300ms`: **PASS**).
+  - `mixed_interview_start.js` (10 VUs, 15s, `80` reqs): `0.00%` errors, **`p95=135.34ms`** (`< 2500ms`: **PASS**).
+  - `browse.js` (50 VUs, 15s, `1,236` reqs): `0.00%` errors, **`p95=397.23ms`** (`< 2000ms`: **PASS**).
+  - PG16 `EXPLAIN ANALYZE`: postings index scan **`0.178 ms`**, trending skills **`0.240 ms`**.

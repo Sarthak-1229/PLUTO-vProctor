@@ -7,16 +7,19 @@
 - [x] `a257f28` answer-eval change reviewed; score-ordering verified under `force_fallback=True` (`99.2 > 63.5 > 0.2 > 0.0 >= 0.0`).
 - [x] Worker interrupted Range download & checksum mismatch unit tests verified locally (`test_p3_durable_jobs.py`).
 - [x] Vite `8.3.4 → 8.3.8` (`npm audit`: `0 vulnerabilities`); all 18 JS chunks `< 500 kB`; Playwright smoke E2E `3/3` passed.
+- [x] **VERIFIED (Live PostgreSQL `16.16`):** `alembic upgrade head` (`0012_market_perf_indexes`), `alembic check`, `0008–0012` round-trip with live sessionless `MARKET_INGEST` row, offline `0009` PL/pgSQL `DO $$` block, both previously skipped PG pytest tests (`6/6` passed after fixing `test_p1_database.py`), and `migrate_sqlite_to_postgres.py` (dry-run + real copy, 33/33 tables matched).
+- [x] **VERIFIED (Live TCP interrupted download):** `6.29 MB` recording cut at `300 KB` resumed at byte `307200` (`206 Partial Content`) against Uvicorn + PG16 with SHA-256 match (`0.19s`).
+- [x] **VERIFIED (`grafana/k6` on PG16):** `market_api_bench.js` **`p95=107.17ms`** (`0%` err), `mixed_interview_start.js` **`p95=135.34ms`** (`0%` err), `browse.js` **`p95=397.23ms`** (`0%` err). Results in `docs/loadtest/POSTGRES_K6_RESULTS.md`.
+- [x] **MEASURED (local fixture RAM/time):** `fixture_synth_001.webm` (`15s`): video peak `155.4 MB` (`3.82s`), audio peak `473.8 MB` (`3.07s`); keep `WORKER_CONCURRENCY=1` on 2 GB containers.
+- [ ] **BLOCKED (host network throttle):** `backend/Dockerfile.worker` full image build (`deb.debian.org` `30 KB/s`, `files.pythonhosted.org` `91 KB/s`). Build on GitHub Actions CI or faster network to record final image size.
 - [ ] **BLOCKED (owner):** Exposed old bootstrap admin password rotated in Catalyst, admin login reset, sessions revoked.
-- [ ] **BLOCKED (Docker missing on machine):** Live PostgreSQL 16 validation (`TEST_POSTGRES_URL` pytest checks, `alembic upgrade head`, `alembic check`, `0008–0012` round-trip, `migrate_sqlite_to_postgres.py` dry-run + real copy).
-- [ ] **BLOCKED (Docker missing on machine):** `backend/Dockerfile.worker` build, image size, baked model check, container fixture run (peak RAM/time), `WORKER_CONCURRENCY` sizing, live container interrupted-download test.
 - [ ] **BLOCKED (`storage/benchmarks/` missing):** Speech benchmark (`benchmark_ref.webm` + `.txt`) & ASR default recommendation.
 - [ ] **BLOCKED (`DEEPGRAM_API_KEY` not set):** Deepgram live 30s smoke test (`scripts/smoke_deepgram_live.py`).
 - [ ] **BLOCKED (owner):** Zoho QuickML credit balance & RPM/billing confirmed (if switching `LLM_PROVIDER_ORDER=quickml,groq`).
 - [ ] **BLOCKED (owner):** TURN server credentials provisioned (`TURN_SERVER_URLS`, `TURN_SHARED_SECRET`).
 - [ ] **BLOCKED (owner):** Adzuna written permission received before setting `ADZUNA_PUBLISHING_ENABLED=true`.
 - [ ] **BLOCKED (owner):** Real-LLM scoring calibration spot-check (batched vs per-answer) with a real API key.
-- [ ] **BLOCKED (`k6` + staging missing):** Staging deploy + k6 load tests (`loadtest/*.js`) executed against staging + PostgreSQL 16.
+- [ ] **BLOCKED (staging deploy):** Authenticated `browse.js`, 200 MB `upload_chunked.js`, `ws_rooms.js`, and remote staging k6 runs.
 
 ## 2. Deploy Order
 1. **Provision database & secrets** (PostgreSQL 16, Catalyst AppSail env vars, Worker env vars).
