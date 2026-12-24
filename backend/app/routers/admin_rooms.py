@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from backend.app.core.errors import AppError
-from backend.app.db.database import get_db
+from backend.app.db.database import SessionLocal, get_db
 from backend.app.db.models import InterviewRoom, User
 from backend.app.services.authorization import require_roles
 from backend.app.services.realtime.connection_manager import room_manager
@@ -144,14 +145,23 @@ def generate_invite_endpoint(
     }
 
 
+async def _run_db_action(fn: Callable[[Session], Any]) -> Any:
+    """Execute sync SQLAlchemy room operations on a worker thread with an isolated session (R-1)."""
+    def _runner():
+        with SessionLocal() as thread_db:
+            return fn(thread_db)
+    return await run_in_threadpool(_runner)
+
+
 @router.post("/{room_id}/start", response_model=Dict[str, Any])
 async def start_room_endpoint(
     room_id: str,
     admin_user: User = Depends(require_roles(["admin", "super_admin"])),
-    db: Session = Depends(get_db),
 ):
     """Start live interview, activate first question, and broadcast snapshot."""
-    snapshot = start_interview_room(db, room_id, admin_user=admin_user)
+    snapshot = await _run_db_action(
+        lambda tdb: start_interview_room(tdb, room_id, admin_user=tdb.merge(admin_user, load=False))
+    )
     await _broadcast_snapshot_async(room_id, snapshot)
     return snapshot
 
@@ -161,14 +171,16 @@ async def pause_room_endpoint(
     room_id: str,
     payload: Optional[RoomActionSchema] = None,
     admin_user: User = Depends(require_roles(["admin", "super_admin"])),
-    db: Session = Depends(get_db),
 ):
     """Pause live interview session."""
-    snapshot = pause_interview_room(
-        db,
-        room_id,
-        admin_user=admin_user,
-        reason=payload.reason if payload else None,
+    reason = payload.reason if payload else None
+    snapshot = await _run_db_action(
+        lambda tdb: pause_interview_room(
+            tdb,
+            room_id,
+            admin_user=tdb.merge(admin_user, load=False),
+            reason=reason,
+        )
     )
     await _broadcast_snapshot_async(room_id, snapshot)
     return snapshot
@@ -178,10 +190,11 @@ async def pause_room_endpoint(
 async def resume_room_endpoint(
     room_id: str,
     admin_user: User = Depends(require_roles(["admin", "super_admin"])),
-    db: Session = Depends(get_db),
 ):
     """Resume paused live interview."""
-    snapshot = resume_interview_room(db, room_id, admin_user=admin_user)
+    snapshot = await _run_db_action(
+        lambda tdb: resume_interview_room(tdb, room_id, admin_user=tdb.merge(admin_user, load=False))
+    )
     await _broadcast_snapshot_async(room_id, snapshot)
     return snapshot
 
@@ -190,10 +203,11 @@ async def resume_room_endpoint(
 async def advance_question_endpoint(
     room_id: str,
     admin_user: User = Depends(require_roles(["admin", "super_admin"])),
-    db: Session = Depends(get_db),
 ):
     """Advance to the next question in the room."""
-    snapshot = advance_room_question(db, room_id, admin_user=admin_user)
+    snapshot = await _run_db_action(
+        lambda tdb: advance_room_question(tdb, room_id, admin_user=tdb.merge(admin_user, load=False))
+    )
     await _broadcast_snapshot_async(room_id, snapshot)
     return snapshot
 
@@ -202,10 +216,11 @@ async def advance_question_endpoint(
 async def skip_question_endpoint(
     room_id: str,
     admin_user: User = Depends(require_roles(["admin", "super_admin"])),
-    db: Session = Depends(get_db),
 ):
     """Skip currently active question."""
-    snapshot = skip_room_question(db, room_id, admin_user=admin_user)
+    snapshot = await _run_db_action(
+        lambda tdb: skip_room_question(tdb, room_id, admin_user=tdb.merge(admin_user, load=False))
+    )
     await _broadcast_snapshot_async(room_id, snapshot)
     return snapshot
 
@@ -215,14 +230,16 @@ async def reorder_questions_endpoint(
     room_id: str,
     payload: ReorderQuestionsSchema,
     admin_user: User = Depends(require_roles(["admin", "super_admin"])),
-    db: Session = Depends(get_db),
 ):
     """Reorder upcoming pending questions (historical/active questions are immutable)."""
-    snapshot = reorder_room_questions(
-        db,
-        room_id,
-        admin_user=admin_user,
-        ordered_question_ids=payload.ordered_question_ids,
+    ordered = list(payload.ordered_question_ids)
+    snapshot = await _run_db_action(
+        lambda tdb: reorder_room_questions(
+            tdb,
+            room_id,
+            admin_user=tdb.merge(admin_user, load=False),
+            ordered_question_ids=ordered,
+        )
     )
     await _broadcast_snapshot_async(room_id, snapshot)
     return snapshot
@@ -233,14 +250,16 @@ async def end_room_endpoint(
     room_id: str,
     payload: Optional[RoomActionSchema] = None,
     admin_user: User = Depends(require_roles(["admin", "super_admin"])),
-    db: Session = Depends(get_db),
 ):
     """End the live interview room and finalize session."""
-    snapshot = end_interview_room(
-        db,
-        room_id,
-        admin_user=admin_user,
-        reason=payload.reason if payload else None,
+    reason = payload.reason if payload else None
+    snapshot = await _run_db_action(
+        lambda tdb: end_interview_room(
+            tdb,
+            room_id,
+            admin_user=tdb.merge(admin_user, load=False),
+            reason=reason,
+        )
     )
     await _broadcast_snapshot_async(room_id, snapshot)
     return snapshot
@@ -250,16 +269,18 @@ async def end_room_endpoint(
 async def cancel_room_endpoint(
     room_id: str,
     admin_user: User = Depends(require_roles(["admin", "super_admin"])),
-    db: Session = Depends(get_db),
 ):
     """Cancel and archive an interview room."""
-    room = get_room_for_user(db, room_id, admin_user)
-    if room.status in ("LIVE", "PROCESSING"):
-        raise AppError(status_code=400, code="cannot_cancel_live", message="End the live interview before cancelling the room.")
+    def _cancel(tdb: Session) -> Dict[str, Any]:
+        actor = tdb.merge(admin_user, load=False)
+        room = get_room_for_user(tdb, room_id, actor)
+        if room.status in ("LIVE", "PROCESSING"):
+            raise AppError(status_code=400, code="cannot_cancel_live", message="End the live interview before cancelling the room.")
+        transition_room_state(tdb, room, "CANCELLED", actor_user=actor)
+        tdb.commit()
+        return serialize_room_snapshot(tdb, room, actor)
 
-    transition_room_state(db, room, "CANCELLED", actor_user=admin_user)
-    db.commit()
-    snapshot = serialize_room_snapshot(db, room, admin_user)
+    snapshot = await _run_db_action(_cancel)
     await _broadcast_snapshot_async(room_id, snapshot)
     return {"status": "cancelled", "room_id": room_id}
 

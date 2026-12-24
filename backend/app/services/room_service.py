@@ -810,6 +810,6 @@ def serialize_room_snapshot(db: Session, room: InterviewRoom, current_user: User
         "scheduled_at": room.scheduled_at.isoformat() if room.scheduled_at else None,
         "started_at": room.started_at.isoformat() if room.started_at else None,
         "ended_at": room.ended_at.isoformat() if room.ended_at else None,
-        "ice_servers": adapter.get_ice_servers(),
+        "ice_servers": adapter.get_ice_servers(user_id=current_user.id),
         "proctoring_preset": room.proctoring_preset,
     }

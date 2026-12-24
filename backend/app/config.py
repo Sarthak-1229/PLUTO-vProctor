@@ -134,6 +134,7 @@ class Settings(BaseSettings):
     SECRET_KEY: str = ""
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, ge=1, le=1440)
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7, ge=1, le=90)
+    AUTH_TOKEN_STORAGE: Literal["memory", "local"] = "memory"  # Rollback flag: set 'local' to restore localStorage tokens
     COOKIE_SECURE: bool = _IN_CATALYST_APPSAIL
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
     REFRESH_COOKIE_NAME: str = "pluto_refresh_token"
@@ -148,6 +149,8 @@ class Settings(BaseSettings):
     TURN_SERVER_URLS: List[str] = []
     TURN_USERNAME: str = ""
     TURN_CREDENTIAL: str = ""
+    TURN_SHARED_SECRET: str = ""  # coturn REST API static-auth-secret for short-lived HMAC credentials
+    TURN_CREDENTIAL_TTL_SECONDS: int = Field(default=3600, ge=60, le=86400)
 
     # Database Configuration
     DATABASE_URL: str = (
