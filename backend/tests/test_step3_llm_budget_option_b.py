@@ -331,3 +331,200 @@ def test_migration_0011_round_trip(tmp_path, monkeypatch):
     command.downgrade(cfg, "0010_one_active_market_ingest")
     command.upgrade(cfg, "head")
     command.check(cfg)
+
+
+def test_tpm_8000_limit_defers_concurrent_interviews_via_durable_queue(monkeypatch):
+    """With 8,000 TPM, interviews exceeding the per-minute window defer via processing_jobs (RETRYING)
+    without dropping to Layer-3 or burning crash attempts, then succeed once the window resets."""
+    from backend.app.db.database import SessionLocal
+    from backend.app.db.models import ProcessingJob
+    from backend.app.services.analysis_service import analysis_service
+    from backend.app.services.durable_job_queue import claim_next_job, enqueue_job
+    from backend.worker import process_claimed_job
+
+    monkeypatch.setattr(settings, "LLM_ENDPOINT", "https://api.groq.com/openai/v1")
+    monkeypatch.setattr(settings, "LLM_API_KEY", "test-groq-key")
+    monkeypatch.setattr(settings, "LLM_MODEL", "qwen/qwen3.8-27b")
+    monkeypatch.setattr(settings, "LLM_PROVIDER_ORDER", "groq")
+    monkeypatch.setattr(settings, "LLM_BATCHED_MODE", True)
+    monkeypatch.setattr(settings, "GROQ_FREE_RPM_LIMIT", 10)
+    monkeypatch.setattr(settings, "GROQ_FREE_RPD_LIMIT", 100)
+    monkeypatch.setattr(settings, "GROQ_FREE_TPM_LIMIT", 8000)
+    monkeypatch.setattr(settings, "GROQ_FREE_TPD_LIMIT", 200000)
+    monkeypatch.setattr(settings, "WORKER_API_BASE_URL", "")
+    monkeypatch.setattr(settings, "PROCESSING_MODE", "worker")
+
+    db = SessionLocal()
+    created_sids = []
+    try:
+        db.query(ProcessingJob).delete(synchronize_session=False)
+        db.query(LLMUsageLog).delete(synchronize_session=False)
+        job = db.query(Job).first()
+        # Seed 7,600 tokens used in the current minute so the next interview hits 8,000 TPM
+        record_llm_usage(
+            db,
+            provider="groq",
+            model="qwen/qwen3.8-27b",
+            input_tokens=6000,
+            output_tokens=1600,
+            status="ok",
+        )
+        sid = "sess_tpm_defer_test"
+        created_sids.append(sid)
+        db.add(InterviewSession(id=sid, job_id=job.id, candidate_name="Burst User", interview_status="RECORDED", screening_fit=75.0))
+        q = Question(id="q_tpm_defer", question="Explain MVCC.", answer="MVCC uses snapshots and row versions.", split="train", domain="Databases", spoken_ok=True, expected_keywords=["mvcc", "snapshot"])
+        db.merge(q)
+        db.add(SessionQuestion(session_id=sid, question_id=q.id, order_index=0, transcript="MVCC keeps row versions so readers do not block writers using snapshots."))
+        db.commit()
+
+        pjob = enqueue_job(db, sid)
+        claimed = claim_next_job(db, "wrk-tpm-1")
+        assert claimed is not None and claimed.id == pjob.id and claimed.attempts == 1
+
+        fake_algo = {
+            "algorithmic_score": 72.0,
+            "keyword_recall": 1.0,
+            "matched_keywords": ["mvcc", "snapshot"],
+            "missed_keywords": [],
+            "embedding_similarity": 0.85,
+            "bm25_reference_score": 2.1,
+        }
+        llm_resp = BatchedInterviewEvalResponse(
+            answers=[BatchedRubricItem(id=str(db.query(SessionQuestion).filter_by(session_id=sid).first().id), relevance=8, clarity=8, depth=8, one_line_feedback="Strong.")],
+            summary=BatchedSummaryPayload(executive_summary="Solid.", strengths=["Clear"], weaknesses=["Depth"], concrete_tips=["Examples"]),
+        )
+        with (
+            patch.object(answer_eval_service, "evaluate_answer_algorithmic", return_value=fake_algo),
+            patch.object(llm_client, "_try_quickml_async", new=AsyncMock(return_value=llm_resp)),
+        ):
+            process_claimed_job(claimed.id, sid, worker_id="wrk-tpm-1")
+
+        db.expire_all()
+        after_defer = db.query(ProcessingJob).filter_by(id=pjob.id).first()
+        sess_after = db.query(InterviewSession).filter_by(id=sid).first()
+        sq_after = db.query(SessionQuestion).filter_by(session_id=sid).first()
+        assert after_defer.status == "RETRYING"
+        assert after_defer.attempts == 0  # transient quota wait must NOT burn crash attempts
+        assert after_defer.run_after > datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+        assert "tpm_limit" in (after_defer.last_error or "")
+        assert sess_after.interview_status == "RECORDED"  # NOT marked FAILED
+        assert sq_after.answer_score is None  # NOT dropped to Layer-3 fallback
+
+        # Advance window past 60s -> re-claim and complete via LLM
+        db.query(LLMUsageLog).filter_by(status="ok").update(
+            {"created_at": datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(seconds=70)}
+        )
+        after_defer.run_after = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(seconds=1)
+        db.commit()
+
+        reclaimed = claim_next_job(db, "wrk-tpm-1")
+        assert reclaimed is not None and reclaimed.id == pjob.id
+        with (
+            patch.object(answer_eval_service, "evaluate_answer_algorithmic", return_value=fake_algo),
+            patch.object(llm_client, "_try_quickml_async", new=AsyncMock(return_value=llm_resp)),
+        ):
+            process_claimed_job(reclaimed.id, sid, worker_id="wrk-tpm-1")
+
+        db.expire_all()
+        final_job = db.query(ProcessingJob).filter_by(id=pjob.id).first()
+        final_sq = db.query(SessionQuestion).filter_by(session_id=sid).first()
+        assert final_job.status == "COMPLETED"
+        assert final_sq.answer_score["scoring_mode"] == "llm"
+        assert get_shared_metrics(db).get("llm_quota_deferred_total", 0) >= 1
+    finally:
+        for s in created_sids:
+            from backend.app.db.models import InterviewReport, ProctoringEvent
+            db.query(ProcessingJob).filter_by(session_id=s).delete()
+            db.query(ProctoringEvent).filter_by(session_id=s).delete()
+            db.query(InterviewReport).filter_by(session_id=s).delete()
+            db.query(SessionQuestion).filter_by(session_id=s).delete()
+            db.query(InterviewSession).filter_by(id=s).delete()
+        db.query(LLMUsageLog).delete(synchronize_session=False)
+        db.query(Question).filter_by(id="q_tpm_defer").delete()
+        db.commit()
+        db.close()
+
+
+def test_rpm_limit_raises_transient_error_when_defer_enabled(isolated_db, monkeypatch):
+    from backend.app.services.llm_budget import LLMQuotaTransientError
+
+    monkeypatch.setattr(settings, "LLM_ENDPOINT", "https://api.groq.com/openai/v1")
+    monkeypatch.setattr(settings, "LLM_API_KEY", "test-groq-key")
+    monkeypatch.setattr(settings, "LLM_MODEL", "qwen/qwen3.8-27b")
+    monkeypatch.setattr(settings, "LLM_PROVIDER_ORDER", "groq")
+    monkeypatch.setattr(settings, "GROQ_FREE_RPM_LIMIT", 1)
+    monkeypatch.setattr(settings, "GROQ_FREE_RPD_LIMIT", 100)
+    monkeypatch.setattr(settings, "GROQ_FREE_TPM_LIMIT", 8000)
+    monkeypatch.setattr(settings, "GROQ_FREE_TPD_LIMIT", 200000)
+
+    record_llm_usage(isolated_db, provider="groq", model="qwen/qwen3.8-27b", input_tokens=200, output_tokens=100, status="ok")
+    with pytest.raises(LLMQuotaTransientError) as exc_info:
+        asyncio.run(
+            llm_client.generate_json(
+                "sys",
+                "usr",
+                db=isolated_db,
+                est_output_tokens=200,
+                defer_on_rate_limit=True,
+            )
+        )
+    assert exc_info.value.reason == "rpm_limit"
+    assert 5 <= exc_info.value.retry_after_seconds <= 65
+
+
+@pytest.mark.parametrize("limit_field,expected_reason", [("GROQ_FREE_RPD_LIMIT", "rpd_exhausted"), ("GROQ_FREE_TPD_LIMIT", "tpd_exhausted")])
+def test_daily_quota_exhaustion_falls_back_to_layer3_with_scoring_mode(isolated_db, monkeypatch, limit_field, expected_reason):
+    """When daily RPD or TPD is exhausted, do NOT defer/retry — fall back to Layer-3 and report scoring_mode='fallback'."""
+    monkeypatch.setattr(settings, "LLM_ENDPOINT", "https://api.groq.com/openai/v1")
+    monkeypatch.setattr(settings, "LLM_API_KEY", "test-groq-key")
+    monkeypatch.setattr(settings, "LLM_MODEL", "qwen/qwen3.8-27b")
+    monkeypatch.setattr(settings, "LLM_PROVIDER_ORDER", "groq")
+    monkeypatch.setattr(settings, "QUICKML_ENDPOINT", "")
+    monkeypatch.setattr(settings, "QUICKML_API_KEY", "")
+    monkeypatch.setattr(settings, "GROQ_FREE_RPM_LIMIT", 100)
+    monkeypatch.setattr(settings, "GROQ_FREE_TPM_LIMIT", 100000)
+    monkeypatch.setattr(settings, "GROQ_FREE_RPD_LIMIT", 100)
+    monkeypatch.setattr(settings, "GROQ_FREE_TPD_LIMIT", 200000)
+    monkeypatch.setattr(settings, limit_field, 1 if limit_field == "GROQ_FREE_RPD_LIMIT" else 500)
+
+    # Record usage from 2 minutes ago so per-minute window is completely clear, only DAILY limit is exhausted
+    old_ts = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(seconds=120)
+    record_llm_usage(isolated_db, provider="groq", model="qwen/qwen3.8-27b", input_tokens=400, output_tokens=150, status="ok", now_utc=old_ts)
+
+    job = Job(id=f"job_day_{expected_reason}", title="Backend", company="Market", question_domains=["Databases"])
+    sess = InterviewSession(id=f"sess_day_{expected_reason}", job_id=job.id, candidate_name="Alex", screening_fit=70.0)
+    q = Question(id=f"q_day_{expected_reason}", question="What is ACID?", answer="Atomicity Consistency Isolation Durability.", split="train", domain="Databases", spoken_ok=True, expected_keywords=["acid"])
+    sq = SessionQuestion(session_id=sess.id, question_id=q.id, order_index=0, transcript="ACID guarantees atomicity consistency isolation durability for transactions.")
+    isolated_db.add_all([job, sess, q, sq])
+    isolated_db.commit()
+
+    fake_algo = {
+        "algorithmic_score": 68.0,
+        "keyword_recall": 1.0,
+        "matched_keywords": ["acid"],
+        "missed_keywords": [],
+        "embedding_similarity": 0.82,
+        "bm25_reference_score": 1.5,
+    }
+    mock_http = AsyncMock(side_effect=AssertionError("Must not call HTTP provider when daily quota is exhausted"))
+    with (
+        patch.object(answer_eval_service, "evaluate_answer_algorithmic", return_value=fake_algo),
+        patch.object(llm_client, "_try_quickml_async", mock_http),
+    ):
+        scores_map, summary = asyncio.run(
+            answer_eval_service.evaluate_interview_batched(
+                [{"id": str(sq.id), "question": q.question, "reference_answer": q.answer, "expected_keywords": q.expected_keywords, "transcript": sq.transcript}],
+                db=isolated_db,
+                session_id=sess.id,
+                defer_on_rate_limit=True,  # Even in worker mode, daily exhaustion falls back instead of deferring
+            )
+        )
+        sq.answer_score = scores_map[str(sq.id)]
+        isolated_db.commit()
+        report = asyncio.run(report_service.generate_report(sess.id, isolated_db, from_worker=True, precomputed_summary=summary))
+
+    assert mock_http.call_count == 0
+    assert scores_map[str(sq.id)]["scoring_mode"] == "fallback"
+    assert report["scoring_mode"] == "fallback"
+    assert get_shared_metrics(isolated_db).get("llm_quota_blocked_total", 0) >= 1
+    assert isolated_db.query(LLMUsageLog).filter_by(status="quota_blocked").count() >= 1
