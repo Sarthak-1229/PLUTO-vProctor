@@ -2,17 +2,21 @@
 
 > Generated on branch `upgrade` (HEAD migration: `0012_market_perf_indexes`). Do **not** deploy to production until every blocker in §1 is cleared.
 
-## 1. Pre-Deploy Blockers (Owner Must Confirm)
-- [ ] Exposed old bootstrap admin password rotated in Catalyst, admin login reset, sessions revoked.
-- [ ] Live PostgreSQL 16 validation passed (`TEST_POSTGRES_URL` pytest checks + `alembic upgrade head` + `alembic check`).
-- [ ] `Dockerfile.worker` built & measured (image size, RAM, CPU, 10-min interview time).
-- [ ] Speech benchmark (`storage/benchmarks/benchmark_ref.webm` + `.txt`) completed & ASR default confirmed.
-- [ ] Deepgram live 30s smoke test verified (`scripts/smoke_deepgram_live.py`).
-- [ ] Zoho QuickML credit balance & RPM/billing confirmed (if switching `LLM_PROVIDER_ORDER=quickml,groq`).
-- [ ] TURN server credentials provisioned (`TURN_SERVER_URLS`, `TURN_SHARED_SECRET`).
-- [ ] Adzuna written permission received before setting `ADZUNA_PUBLISHING_ENABLED=true`.
-- [ ] Real-LLM scoring calibration spot-check (batched vs per-answer) completed with a real API key.
-- [ ] Staging deploy + k6 load tests (`loadtest/*.js`) executed against staging + PostgreSQL.
+## 1. Pre-Deploy Blockers & Verification Status (Updated 2026-12-24)
+- [x] `gitleaks` full-history scan (109 commits) triaged: **4 hits are all NOT real keys** (3 test/doc placeholders + 1 SHA-256 manifest hash).
+- [x] `a257f28` answer-eval change reviewed; score-ordering verified under `force_fallback=True` (`99.2 > 63.5 > 0.2 > 0.0 >= 0.0`).
+- [x] Worker interrupted Range download & checksum mismatch unit tests verified locally (`test_p3_durable_jobs.py`).
+- [x] Vite `8.3.4 → 8.3.8` (`npm audit`: `0 vulnerabilities`); all 18 JS chunks `< 500 kB`; Playwright smoke E2E `3/3` passed.
+- [ ] **BLOCKED (owner):** Exposed old bootstrap admin password rotated in Catalyst, admin login reset, sessions revoked.
+- [ ] **BLOCKED (Docker missing on machine):** Live PostgreSQL 16 validation (`TEST_POSTGRES_URL` pytest checks, `alembic upgrade head`, `alembic check`, `0008–0012` round-trip, `migrate_sqlite_to_postgres.py` dry-run + real copy).
+- [ ] **BLOCKED (Docker missing on machine):** `backend/Dockerfile.worker` build, image size, baked model check, container fixture run (peak RAM/time), `WORKER_CONCURRENCY` sizing, live container interrupted-download test.
+- [ ] **BLOCKED (`storage/benchmarks/` missing):** Speech benchmark (`benchmark_ref.webm` + `.txt`) & ASR default recommendation.
+- [ ] **BLOCKED (`DEEPGRAM_API_KEY` not set):** Deepgram live 30s smoke test (`scripts/smoke_deepgram_live.py`).
+- [ ] **BLOCKED (owner):** Zoho QuickML credit balance & RPM/billing confirmed (if switching `LLM_PROVIDER_ORDER=quickml,groq`).
+- [ ] **BLOCKED (owner):** TURN server credentials provisioned (`TURN_SERVER_URLS`, `TURN_SHARED_SECRET`).
+- [ ] **BLOCKED (owner):** Adzuna written permission received before setting `ADZUNA_PUBLISHING_ENABLED=true`.
+- [ ] **BLOCKED (owner):** Real-LLM scoring calibration spot-check (batched vs per-answer) with a real API key.
+- [ ] **BLOCKED (`k6` + staging missing):** Staging deploy + k6 load tests (`loadtest/*.js`) executed against staging + PostgreSQL 16.
 
 ## 2. Deploy Order
 1. **Provision database & secrets** (PostgreSQL 16, Catalyst AppSail env vars, Worker env vars).

@@ -452,3 +452,27 @@ The inherited work included a candidate model and experiment notes. The figures 
 | **P7** (Observability, load tests, checklist) | **FIXED (code) / NOT VERIFIED (staging k6)** | `86e898e`: `/metrics`, env-gated Sentry, 5 k6 scripts, `LOCAL_RESULTS.md`, `GO_LIVE_CHECKLIST.md`. Staging k6 runs await deploy. |
 
 
+
+---
+
+## 18. Post-Docker Check, `gitleaks` Classification & `a257f28` Audit (2026-12-24)
+
+### Environment Probes (Read-Only)
+- **Docker Desktop:** **NOT FOUND** on `PATH`, `C:\Program Files\Docker\...`, `%LOCALAPPDATA%\Programs\Docker\...`, or Windows services (`DOCKER_SERVICES: NONE`). → **Items 1 (live PostgreSQL 16), 2 (`backend/Dockerfile.worker` build & container run), and 4 (PG load tests) remain BLOCKED.**
+- **`storage/benchmarks/`:** **MISSING** (no `benchmark_ref.*`). → **Item 3 Whisper benchmark remains BLOCKED.**
+- **`DEEPGRAM_API_KEY` / `TEST_POSTGRES_URL` / `.env` / `backend/.env` / `k6`:** All **NOT SET / MISSING**. → **Deepgram 30s live smoke test & k6 CLI runs remain BLOCKED.**
+
+### Item 5 — Classification of the 4 `gitleaks` History Hits (No Values Printed)
+| Location | Commit | Real key? | Classification |
+|---|---|---|---|
+| `backend/tests/test_bootstrap_and_spa.py:92` | `698f4e7` | **NO** | Test/placeholder pattern (len=97) |
+| `docs/STAGING_ENVIRONMENT_REFERENCE.md:103` | `8dd38cc` | **NO** | Placeholder/doc example on `SECRET_KEY` (len=45) |
+| `docs/DEPLOYMENT_CONFIGURATION_REFERENCE.md:226` | `7f0dce2` | **NO** | Placeholder/doc example on `SECRET_KEY` (len=45) |
+| `.agent/gsd-file-manifest.json:54` | `aa83ff4` | **NO** | SHA-256 file integrity hash of `get-shit-done/bin/lib/secrets.cjs` |
+
+*(The separate old bootstrap admin password in pre-redaction history commits `e27afed`, `881becb`, `ff3cf7f`, `d330f64`, `6fcd78f` still requires owner rotation in Catalyst.)*
+
+### Item 6 — Review of Commit `a257f28` (*"anser evaluation fixed"*)
+- **Scope (11 files):** Committed the Phase A close-out work (`config.py`, `analysis_service.py`, `answer_eval_service.py`, `durable_job_queue.py`, `worker.py`, `test_step3_llm_budget_option_b.py`, `UPGRADE_LOG.md`, `frontend/package*.json` Vite `8.3.4 → 8.3.8`, `processingState.js`, `test_processing_state.js`).
+- **What changed in answer evaluation:** Added optional `force_fallback: bool = False` and `fallback_reason: Optional[str] = None` to `evaluate_interview_batched(...)` (and threaded through `analysis_service.run_analysis(...)`). When `force_fallback=True`, it skips the LLM call and records `scoring_mode="fallback"` with `fallback_reason` in both `answer_score` and `session.screening_details["scoring_fallback_reason"]`. **Zero change** to scoring weights, 60/40 blend, off-topic gate (`< 0.25`), or algorithmic relevance math.
+- **Score-ordering guarantee:** Protected by `backend/tests/test_phase_d_monotonic_scoring.py::test_monotonic_answer_grading_sanity` **and** verified directly under `force_fallback=True`: `Reference=99.2 > Partial=63.5 > Vague=0.2 > Off-topic=0.0 >= Empty=0.0` (**PASS**).
