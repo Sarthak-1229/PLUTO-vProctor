@@ -1,6 +1,7 @@
 .git
 .env*
 files
+dev-docs
 **/.venv
 **/venv
 **/__pycache__

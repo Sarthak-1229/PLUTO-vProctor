@@ -1,14 +1,14 @@
 # AGENTS.md — PLUTO vProctor production upgrade
 
-Codex loads this file automatically. Keep it short. Detailed specs live in `files/` and the log in `docs/UPGRADE_LOG.md`.
+Codex loads this file automatically. Keep it short. Detailed dev specs live in `dev-docs/planning/` and the log in `dev-docs/logs/UPGRADE_LOG.md`.
 
 ## Project
 AI mock-interview and proctoring platform. FastAPI backend (`backend/`), React 19 + Vite frontend (`frontend/`), deployed on Zoho Catalyst AppSail. A separate worker (`backend/worker.py`, `Dockerfile.worker`) runs video and speech processing. Goal: deployment-grade reliability, and real job-market data instead of fictional roles.
 
 ## Source of truth, in this order
 1. The code and the test results.
-2. `docs/UPGRADE_LOG.md` (what was done, measured and decided).
-3. `files/00_MASTER_PROMPT.md`, `files/01_AUDIT_FINDINGS.md`, `files/02_HARDENING_TASKS.md`, `files/03_REAL_JOBS_SPEC.md`.
+2. `dev-docs/logs/UPGRADE_LOG.md` (what was done, measured and decided).
+3. `dev-docs/planning/00_MASTER_PROMPT.md`, `dev-docs/planning/01_AUDIT_FINDINGS.md`, `dev-docs/planning/02_HARDENING_TASKS.md`, `dev-docs/planning/03_REAL_JOBS_SPEC.md`.
 4. `GEMINI.md` and `.agent/rules/` (original project rules; still apply).
 If anything disagrees, trust the code and the log, and tell the owner.
 

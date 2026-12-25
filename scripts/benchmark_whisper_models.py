@@ -65,8 +65,17 @@ def benchmark_model(model_name: str, wav_path: Path, dur_sec: float, ref_text: s
     load_sec = time.perf_counter() - t0
 
     t1 = time.perf_counter()
+    sr, audio_data = wavfile.read(str(wav_path))
+    if audio_data.dtype == np.int16:
+        samples = audio_data.astype(np.float32) / 32768.0
+    else:
+        samples = audio_data.astype(np.float32)
+    if samples.ndim > 1:
+        samples = samples.mean(axis=1)
+    if sr != 16000:
+        raise ValueError(f"Expected 16kHz mono wav, got {sr}Hz")
     segments, _info = model.transcribe(
-        str(wav_path),
+        samples,
         language="en",
         word_timestamps=True,
         vad_filter=True,
@@ -111,8 +120,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="pluto-benchmark-") as work:
         if args.media.suffix.lower() == ".wav":
             rate, samples = wavfile.read(str(args.media))
-            dur_sec = len(samples) / float(rate)
-            target_wav = args.media
+            if rate == 16000 and samples.ndim == 1:
+                dur_sec = len(samples) / float(rate)
+                target_wav = args.media
+            else:
+                target_wav = Path(work) / "audio.wav"
+                dur_sec = extract_wav_16k(args.media, target_wav)
         else:
             target_wav = Path(work) / "audio.wav"
             dur_sec = extract_wav_16k(args.media, target_wav)

@@ -1,407 +1,323 @@
-# PLUTO vProctor 🛡️
+<div align="center">
 
-> **Production-Ready Multimodal AI Video Interview & Proctoring Platform**  
-> Automated self-practice simulations and live recruiter-hosted interview rooms with real-time gaze tracking, posture stability monitoring, disfluency acoustic analysis, deterministic rubric scoring, and tamper-evident deduction timeline dossiers.
+<!-- Neo-Brutalist Hero Banner matching frontend/src/ theme (#F4F0EA, #FFE600, #67E8F9, #A7F3D0, #FECDD3, #000) -->
+<img src="docs/assets/pluto-hero.svg" alt="PLUTO vProctor — Multimodal AI Video Interview & Proctoring Platform" width="100%" />
 
----
+<br />
 
-## Table of Contents
-1. [Project Overview & Purpose](#1-project-overview--purpose)
-2. [Core Capabilities](#2-core-capabilities)
-3. [Key Features for Candidates](#3-key-features-for-candidates)
-4. [Key Features for Administrators & Recruiters](#4-key-features-for-administrators--recruiters)
-5. [Dual-Mode Interview System](#5-dual-mode-interview-system)
-6. [Technology Stack](#6-technology-stack)
-7. [System Architecture Overview](#7-system-architecture-overview)
-8. [Prerequisites & System Requirements](#8-prerequisites--system-requirements)
-9. [Windows Local Installation](#9-windows-local-installation)
-10. [Environment Configuration (`.env`)](#10-environment-configuration-env)
-11. [Database Initialization & Catalog Verification](#11-database-initialization--catalog-verification)
-12. [Local AI Model Setup (Ollama & Faster-Whisper)](#12-local-ai-model-setup-ollama--faster-whisper)
-13. [Starting the Application](#13-starting-the-application)
-14. [Accessing the Candidate & Admin Portals](#14-accessing-the-candidate--admin-portals)
-15. [Running Automated Verification Suites](#15-running-automated-verification-suites)
-16. [Project Directory Layout](#16-project-directory-layout)
-17. [Documentation Index](#17-documentation-index)
-18. [Implementation Status & Known Limitations](#18-implementation-status--known-limitations)
+<!-- Flat Neo-Brutalist Action Badges -->
+<p>
+  <a href="https://plutovproctor.development.catalystappsail.in"><img src="https://img.shields.io/badge/LIVE_DEMO-APPSAIL-FFE600?style=for-the-badge&logo=fastapi&logoColor=000000&labelColor=FFE600" alt="Live AppSail Demo" /></a>
+  <a href="https://pluto-vproctor-60088200944.development.catalystserverless.in/app/index.html"><img src="https://img.shields.io/badge/WEB_CLIENT-CATALYST-67E8F9?style=for-the-badge&logo=react&logoColor=000000&labelColor=67E8F9" alt="Zoho Web Client" /></a>
+  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI_GATES-PYTEST_%7C_PG16_%7C_VITE-A7F3D0?style=for-the-badge&logo=githubactions&logoColor=000000&labelColor=A7F3D0" alt="CI Gates" /></a>
+  <a href="docs/deployment/GO_LIVE_CHECKLIST.md"><img src="https://img.shields.io/badge/SECURITY-MEMORY_JWT_%2B_CSRF-FECDD3?style=for-the-badge&logo=jsonwebtokens&logoColor=000000&labelColor=FECDD3" alt="Security Model" /></a>
+</p>
 
----
+<!-- Quick Jump Bar -->
+<p>
+  <a href="#-live-portals"><b>Live Portals</b></a> ·
+  <a href="#-7-step-interview-flow"><b>Interview Flow</b></a> ·
+  <a href="#-system-architecture"><b>Architecture</b></a> ·
+  <a href="#-scoring--benchmarks"><b>Scoring &amp; Benchmarks</b></a> ·
+  <a href="#-quickstart"><b>Quickstart</b></a> ·
+  <a href="#-docker-pg16--worker"><b>Docker &amp; Worker</b></a> ·
+  <a href="#-repository-layout"><b>Repo Layout</b></a> ·
+  <a href="#-documentation"><b>Docs</b></a>
+</p>
 
-## 1. Project Overview & Purpose
-
-**PLUTO vProctor** (*Personalized Learning & Unified Test Operations — Virtual Proctor*) is a full-stack, multimodal AI evaluation platform designed to solve two core challenges in remote technical recruiting:
-1. **Empowering Candidates:** Providing realistic, automated mock interviews with instant, explainable feedback on technical depth, communication clarity, and camera presence without requiring expensive human interviewers.
-2. **Empowering Organizations:** Providing recruiters and examiners with a secure, structured, proctored live room environment featuring synchronized questions, dual-stream WebRTC audio/video, real-time proctoring telemetry alerts, and audit-grade evaluation dossiers.
-
-The platform is designed with a **privacy-first, local-inference architecture**: computer vision, speech transcription, and LLM rubric scoring execute on the local host machine, ensuring candidate biometric data and recordings never leak to third-party public clouds.
+</div>
 
 ---
 
-## 2. Core Capabilities
-
-- **Multimodal Video Proctoring:** Google MediaPipe FaceMesh (478 landmarks, iris mesh 468/473, 3D Euler head pose estimation) with One-Euro adaptive filtering to detect directional gaze diversions, extreme pitch/yaw tilts, and presence consistency at 15+ FPS.
-- **Acoustic Disfluency Analysis:** Local Faster-Whisper transcription coupled with custom disfluency detection flagging filled pauses (*"um"*, *"uh"*), phrase hesitations, long pauses ($>3.5\text{s}$), and speech pace (WPM).
-- **Deterministic 4-Bucket Scoring:** Explainable evaluation across **Technical Depth (35%)**, **Communication (25%)**, **Proctoring Integrity (25%)**, and **Resume Relevance (15%)**.
-- **Monotonic Deduction Timeline:** Every penalty links to an exact millisecond timestamp, rule code, and duration, synchronized with a clickable video scrubber.
-- **Algorithmic Assessment Optimization:** 15 custom algorithms including Trie prefix autocomplete, 0/1 Knapsack duration budgeting, Maximal Marginal Relevance (MMR) question diversification, BM25 keyword relevance, and MinHash near-duplicate filtering over a curated library of 1,799 verified technical questions.
-- **Enterprise Security & Governance:** Argon2id password hashing, rotating JWT refresh token families, double-submit CSRF tokens, strict RBAC (`candidate`, `admin`, `super_admin`), and immutable audit logging.
+> **PLUTO vProctor** (*Personalized Learning & Unified Test Operations — Virtual Proctor*) combines **automated self-practice mock interviews** and **live recruiter-hosted WebRTC rooms** with real-time 478-landmark iris gaze tracking, acoustic disfluency DSP, a deterministic 4-bucket rubric, and tamper-evident millisecond deduction dossiers — styled with a bold **Neo-Brutalist** UI.
 
 ---
 
-## 3. Key Features for Candidates
+## Live Portals
 
-- **Authentication & Self-Service:** Registration, secure login, password reset flow, and session persistence.
-- **Candidate Profile & Skill Management:** Detailed professional profile management with manual skill chip editing, portfolio links, and target career roles.
-- **Multi-Resume Library:** Upload and store multiple resumes (PDF, DOCX, TXT) with magic-byte binary header validation (up to 5 MB). Set primary active resume, review parsed text, and launch practice sessions directly.
-- **Universal Pre-Interview Job Recommendations:** Instant match score (0–100%) and skills gap analysis (matching skills vs missing skills) against technical jobs without taking an interview first.
-- **7-Step Self-Practice Wizard:** Interactive workflow: Role Selection $\to$ Screening Fit & Consent $\to$ Hardware Check $\to$ 5-Second Center Gaze Calibration $\to$ Mock Interview with TTS Audio Prompter $\to$ Multimodal Processing $\to$ Evaluation Dossier.
-- **Dynamic Learning Roadmaps:** Personalized readiness grade, historical score growth curves, domain competency breakdowns, and targeted practice milestone drills.
-- **Report Deep-Linking & PDF Export:** Permanent direct access to `/report/:sessionId`, printable layout, and official PDF dossier download.
-- **GDPR Privacy & Erasure:** One-click permanent erasure of session recordings and candidate profile records.
-
----
-
-## 4. Key Features for Administrators & Recruiters
-
-- **Dedicated Admin Portal (`/admin/login`):** Portal isolation and server-side RBAC enforcement.
-- **Candidate Account Governance:** Interactive accounts console with live text search, role filtering, candidate profile inspection, and interview history drawer.
-- **Super-Admin Role Management Safeguards:** Role mutation modal requiring a mandatory justification reason ($\ge 5$ characters), self-demotion prevention, and automated protection locks preventing lockout of the last active administrator or super-administrator.
-- **Question-Set Lifecycle Management:** Interactive question builder, JSON editor, versioned editing, 409 conflict-safe deletion (blocks deletion of sets assigned to ongoing rooms; safely nullifies FK on completed rooms), and JSON file import with preview modal.
-- **Room Scheduling & Candidate Invitations:** Configuring proctoring presets (Standard, Strict, Lenient), duration limits, candidate assignments, generating 9-character join codes and 256-bit URL invite tokens.
-- **Live Interview Orchestration:** Host control bar (Advance Question, Skip Question, Pause with reason, Resume, and End Interview) with real-time proctoring telemetry alerts feed.
-- **Completed Room Auditing & Recordings:** Conclusion banners, report deep-links, PDF dossier export, and inline modal video player streaming `/api/interview/:sessionId/video` with HTTP 206 range-seeking support.
-- **Platform Analytics & Audit Trails:** Macro-level hiring funnels, score distributions, and role-change audit records.
+| Portal / Surface | URL | Mode / Role | Key Capabilities |
+| :--- | :--- | :--- | :--- |
+| **Hosted AppSail (API + SPA)** | [`plutovproctor.development.catalystappsail.in`](https://plutovproctor.development.catalystappsail.in) | Public / Candidate / Admin | FastAPI backend, React 19 SPA, self-hosted MediaPipe WASM, `/api/health`, `/api/ready`, `/api/auth/config` |
+| **Zoho Web Client Redirect** | [`pluto-vproctor-60088200944.development.catalystserverless.in`](https://pluto-vproctor-60088200944.development.catalystserverless.in/app/index.html) | Browser Entry | Lightweight redirect shell to AppSail origin |
+| **Local Candidate Portal** | `http://localhost:5173/login` | `candidate` | Resumes, job recommendations, 7-step practice wizard, roadmap, PDF dossier export |
+| **Local Admin Console** | `http://localhost:5173/admin/login` | `admin` / `super_admin` | Room scheduling, live WebRTC host controls, question sets, candidate governance, audit trails |
+| **OpenAPI Swagger Docs** | `http://127.0.0.1:8000/docs` | Dev / Operator | Interactive REST & schema docs |
 
 ---
 
-## 5. Dual-Mode Interview System
+## 7-Step Interview Flow
 
-PLUTO vProctor operates in two distinct operational modes:
+<img src="docs/assets/pluto-pipeline.svg" alt="7-Step Self-Practice and Evaluation Pipeline" width="100%" />
 
-| Dimension | Offline Self-Practice Mode | Administrator-Hosted Recruiter Mode |
-|---|---|---|
-| **Target User** | Autonomous candidates and learners | Recruiter / Interviewer evaluating a candidate |
-| **Authentication Requirement** | Optional (`AUTH_ENABLED=False` out-of-the-box) | Required (`AUTH_ENABLED=True`) |
-| **Media Transport** | Local `MediaRecorder` client recording | Peer-to-Peer WebRTC dual-stream audio/video |
-| **Question Flow** | AI prompter with client-side speech timers | Host-controlled question advancement and pausing |
-| **Question Source** | Knapsack MMR dynamic selection or assigned set | Custom Admin Question Set or system selection |
-| **Result Delivery** | Immediate candidate report dossier | Shared evaluation report and admin audit record |
+| Mode | Target User | Media Transport | Question Selection | Output |
+| :--- | :--- | :--- | :--- | :--- |
+| **Self-Practice Mode** | Candidates & learners | Client `MediaRecorder` + chunked resumable upload | 0/1 Knapsack + MMR over **1,799** verified dataset questions | Instant dossier, clickable deduction timeline, PDF & roadmap |
+| **Hosted Live Room** | Recruiters & candidates | Dual-stream P2P WebRTC (with ephemeral coturn HMAC creds) | Custom versioned Admin Question Sets or catalog selection | Live proctoring alerts, synchronized room controls, audit report |
 
 ---
 
-## 6. Technology Stack
-
-### Backend
-- **Framework:** FastAPI (Python 3.12), Starlette, Pydantic v2, Pydantic-Settings
-- **Database ORM:** SQLAlchemy 2.0 with SQLite (local development WAL mode) and Psycopg 3 PostgreSQL compatibility
-- **Authentication:** Passlib (Argon2id), PyJWT, ItsDangerous
-- **Speech Processing (ASR):** Faster-Whisper (CTranslate2, int8 quantized CPU execution)
-- **Computer Vision:** MediaPipe Tasks Vision (`face_landmarker.task`, 478 landmarks, 3D Euler head pose)
-- **NLP & Search:** SentenceTransformers (`all-MiniLM-L6-v2`), BM25, RAKE keyword extraction, RapidFuzz
-- **Local LLM Engine:** Ollama (`qwen2.5:3b` / `llama3.2`) with deterministic algorithmic rubric fallback
-
-### Frontend
-- **Framework:** React 18, Vite 8
-- **Styling:** Tailwind CSS 4, Lucide React icons (Neo-brutalist UI theme)
-- **Real-Time Client:** Native WebRTC API, WebSocket API, MediaRecorder API
-- **Computer Vision (Client):** MediaPipe Vision WebAssembly bundle (`@mediapipe/tasks-vision`)
-
----
-
-## 7. System Architecture Overview
+## System Architecture
 
 ```mermaid
 flowchart TD
-    subgraph Client["Frontend Client (React 18 + Vite)"]
-        UI_Practice["Self-Practice Wizard"]
-        UI_Hosted["Live Hosted Room (WebRTC)"]
-        UI_Admin["Admin Console & Room Manager"]
-        UI_Candidate["Candidate Profile, Resumes & Roadmap"]
-        WASM_Vision["MediaPipe WASM (Gaze & FaceMesh)"]
+    subgraph Browser["Frontend SPA — React 19 + Vite 8 (Neo-Brutalist UI)"]
+        UI_Practice["7-Step Practice Wizard"]
+        UI_Live["Live Hosted Room (WebRTC + WS)"]
+        UI_Admin["Admin Console & Governance"]
+        WASM["Self-Hosted MediaPipe WASM\n(478 landmarks · 0 CDN calls)"]
     end
 
-    subgraph Gateway["FastAPI API Gateway (:8000)"]
-        Middleware["Request-ID Correlation & Security Headers"]
-        AuthService["Auth & RBAC Service (Argon2id + JWT + CSRF)"]
-        RoomManager["Realtime WebSocket Room Manager"]
-        JobQueue["Async Background Processing Queue"]
+    subgraph Web["AppSail Web Tier — FastAPI (Python 3.10/3.12)"]
+        MW["CSP · CSRF · Request-ID · Rate Limiter"]
+        Auth["Argon2id · Memory JWT · HttpOnly Refresh\nBroadcastChannel Multi-Tab Sync"]
+        Rooms["WebSocket Room Manager\n(heartbeat + snapshot resync)"]
+        Market["Market API (ETag + 304)\nAdzuna Quota Guard"]
     end
 
-    subgraph AI_Engines["Local AI & Telemetry Pipelines"]
-        WhisperEngine["Faster-Whisper (Speech-to-Text & Disfluency)"]
-        VisionEngine["Video Pipeline (Gaze Divergence & Head Pose)"]
-        ScoringEngine["Monotonic Rubric Scoring Engine"]
-        OllamaLocal["Local Ollama Daemon (:11434)"]
+    subgraph Worker["Dedicated CPU Worker (backend/Dockerfile.worker · Py 3.12)"]
+        Queue["Durable Job Queue\n(SELECT ... FOR UPDATE SKIP LOCKED)"]
+        ASR["ASR: Deepgram / Faster-Whisper (int8)\n+ Acoustic Filler DSP"]
+        CV["Gaze & Head Pose Pipeline\n(One-Euro Filter · 3D Euler)"]
+        Eval["Batched LLM Rubric + ONNX MiniLM\n+ Deterministic Layer-3 Fallback"]
     end
 
-    subgraph Persistence["Storage & Data Layer"]
-        DB[("SQLite Database (pluto.db)")]
-        MediaStorage["Local File Storage (storage/recordings, resumes)"]
+    subgraph Data["Persistence & Storage"]
+        DB[("PostgreSQL 16 (or SQLite WAL)\nAlembic 0001 → 0012")]
+        Obj[("Zoho Stratus / Local Disk\nResumable HTTP 206 Range")]
     end
 
-    Client <-->|REST API + HTTP/1.1| Gateway
-    Client <-->|WebRTC Signaling (ws://)| RoomManager
-    Client <-.->|WebRTC P2P Media Stream| Client
-    Gateway --> AuthService
-    Gateway --> RoomManager
-    Gateway --> JobQueue
-    JobQueue --> WhisperEngine
-    JobQueue --> VisionEngine
-    WhisperEngine --> ScoringEngine
-    VisionEngine --> ScoringEngine
-    OllamaLocal -.-> ScoringEngine
-    Gateway --> DB
-    Gateway --> MediaStorage
-    ScoringEngine --> DB
+    Browser <-->|"REST + ETag + Chunked Upload"| MW
+    UI_Live <-->|"WS Signaling"| Rooms
+    UI_Live <-.->|"P2P Audio/Video"| UI_Live
+    MW --> Auth & Rooms & Market
+    Web --> DB & Obj
+    Worker <-->|"HMAC-Signed Range Download"| Web
+    Worker --> Queue
+    Queue --> ASR & CV --> Eval --> DB
 ```
+
+> **Isolation guarantee:** The AppSail web process **never** imports `av`, `cv2`, `mediapipe`, or `faster_whisper`. Heavy ML runs exclusively inside the dedicated CPU worker (`backend/worker.py`).
 
 ---
 
-## 8. Prerequisites & System Requirements
+## Scoring & Benchmarks
 
-Ensure the host machine satisfies the following hardware and software requirements:
+<img src="docs/assets/pluto-scoring.svg" alt="Deterministic 4-Bucket Scoring Weights" width="100%" />
 
-- **Operating System:** Windows 10/11 64-bit (macOS 12+ and Ubuntu 20.04+ also supported).
-- **Python:** Python 3.11 or 3.12 64-bit.
-- **Node.js:** Node.js 18.0.0+ and npm 9.0.0+.
-- **Web Browser:** Google Chrome 110+ or Chromium Edge 110+.
-- **Hardware:**
-  - Webcam (720p or 1080p).
-  - Microphone.
-  - Minimum 4 GB RAM (8 GB recommended for local Faster-Whisper + Ollama).
+### Verified Performance & Quality Snapshot
+
+| Category | Metric | Measured Result | Notes |
+| :--- | :--- | :--- | :--- |
+| **PostgreSQL 16 Load (`k6`)** | `market_api_bench.js` | **`p95 = 107.17 ms`** (`0%` err) | 4,331 reqs on live PG 16.16 |
+| **PostgreSQL 16 Load (`k6`)** | `mixed_interview_start.js` | **`p95 = 135.34 ms`** (`0%` err) | 80 reqs, full start flow |
+| **PostgreSQL 16 Load (`k6`)** | `browse.js` (unauth) | **`p95 = 397.23 ms`** (`0%` err) | 1,236 reqs |
+| **Retrieval Quality** | ONNX MiniLM (`all-MiniLM-L6-v2`) | **`96.0%` Recall@5** | Baked 86.2 MB ONNX model |
+| **Answer Ordering Guarantee** | Layer-3 Fallback (`force_fallback=True`) | **`99.2 > 63.5 > 0.2 > 0.0 >= 0.0`** | Reference > Partial > Vague > Off-topic >= Empty |
+| **Frontend Bundle** | Vite 8.3.8 production build | **18 JS chunks, all `< 500 kB`** | Largest: `vendor-react` `210.91 kB`, `index` `115.70 kB` |
+| **Range Download Resume** | Live TCP interrupt @ 300 KB | **`206 Partial Content` · SHA-256 match** | `6.29 MB` recording, `0.19s` |
+| **Worker Sizing (15s fixture)** | Video / Audio peak RAM | **`155.4 MB` / `473.8 MB`** | `WORKER_CONCURRENCY=1` recommended for 2 GB RAM |
+
+<details>
+<summary><b>Whisper CPU Benchmark Results (click to expand)</b></summary>
+
+<br />
+
+Measured on `dev-docs/benchmarks/benchmark_ref.wav` (copied locally in `storage/benchmarks/`, **68.18s**, stereo 48 kHz resampled to 16 kHz mono, CPU `int8`, 4 threads) using [`scripts/benchmark_whisper_models.py`](scripts/benchmark_whisper_models.py):
+
+| Model | Load Time | Transcribe Time | Sec / Audio Min | Est. 10-min Interview | WER | Hard Fillers (`um`/`uh`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `base.en` *(current default)* | `2.12s` *(warm)* | `4.57s` | `4.02 s/min` | **`40.2s`** | **`14.94%`** | `0` *(of 4 in ref)* |
+| `small.en` | `37.50s` *(cold dl)* | `37.05s` | `32.60 s/min` | **`326.0s`** (~5.4m) | **`5.19%`** | `0` *(of 4 in ref)* |
+| `distil-large-v3` | — | — | — | — | *not yet run* | *~1.5 GB download* |
+
+**Recommendation (default unchanged):** Keep `WHISPER_MODEL_SIZE=base.en` for fast CPU turnaround (`~40s` per 10-min interview). Switch to `small.en` only if your worker latency budget accepts `~5.4 min` per 10-min interview for **~3× lower WER (`5.19%`)**, and prefer Deepgram as primary ASR (`ASR_PROVIDER_ORDER=deepgram,faster_whisper`) for accurate filled-pause capture once `DEEPGRAM_API_KEY` is configured.
+
+</details>
+
+<details>
+<summary><b>Core Hand-Implemented Algorithms (click to expand)</b></summary>
+
+<br />
+
+- **Search & Matching:** Trie prefix autocomplete, Levenshtein edit distance, KMP & Rabin-Karp substring match, BM25 relevance, TF-IDF cosine, RapidFuzz.
+- **Optimization & Diversity:** 0/1 Knapsack duration budgeting, Maximal Marginal Relevance (MMR), MinHash near-duplicate filtering, Interval Merge, RAKE keyword extraction.
+- **Real-Time Vision & Signal:** One-Euro adaptive filter, Kalman/sliding-window smoothing, 3D Euler head pose from 478 MediaPipe landmarks + iris centers (468/473), acoustic energy silence & WPM analysis.
+- Full complexity reference: [`docs/ALGORITHMS.md`](docs/ALGORITHMS.md).
+
+</details>
 
 ---
 
-## 9. Windows Local Installation
+## Quickstart
 
-### Step 1: Clone or Navigate to the Repository
-```powershell
-cd D:\_TY\MDM\PLUTO-vProctor
-```
+<details open>
+<summary><b>Local Development — Windows One-Click or Dual-Terminal (click to toggle)</b></summary>
 
-### Step 2: Set Up Python Virtual Environment
+<br />
+
+### Prerequisites
+- **Python** `3.12` (or `3.11`) · **Node.js** `22+` (`24.22.1+` recommended) · **Chrome / Edge** desktop browser with webcam & mic.
+
+### 1. Install Dependencies
 ```powershell
+# Backend virtual environment
 python -m venv backend\.venv
 backend\.venv\Scripts\python.exe -m pip install --upgrade pip
 backend\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
+
+# Frontend dependencies
+npm --prefix frontend ci
 ```
 
-### Step 3: Install Frontend Dependencies
-```powershell
-cd frontend
-npm install
-cd ..
-```
-
----
-
-## 10. Environment Configuration (`.env`)
-
-Create or update the `.env` file in the project root:
-
+### 2. Configure Environment
+Copy `.env.example` to `.env` (never commit `.env` files):
 ```ini
-# Application Mode
 ENVIRONMENT=development
-DEBUG=True
-
-# Network Binding
-API_HOST=127.0.0.1
-API_PORT=8000
-
-# Feature Flags
 AUTH_ENABLED=True
 HOSTED_ROOMS_ENABLED=True
-LIVE_MEDIA_ENABLED=True
-MEDIA_TRANSPORT_MODE=p2p
-
-# Local Database & Storage
 DATABASE_URL=sqlite:///./backend/app/pluto.db
-
-# Cryptographic Keys (At least 32 characters in development)
-SECRET_KEY=dev-secret-key-pluto-vproctor-local-testing-only-minimum-32-chars
-ACCESS_TOKEN_EXPIRE_MINUTES=15
-REFRESH_TOKEN_EXPIRE_DAYS=7
-
-# Local AI Engine
-OLLAMA_BASE_URL=http://localhost:11434
-LLM_MODEL=qwen2.5:3b
+LLM_PROVIDER_ORDER=groq
+LLM_LIVE_FOLLOWUP_ENABLED=false
 WHISPER_MODEL_SIZE=base.en
-WHISPER_DEVICE=cpu
-WHISPER_COMPUTE_TYPE=int8
-
-# WebRTC STUN Servers
-STUN_SERVERS=["stun:stun.l.google.com:19302"]
+ADZUNA_PUBLISHING_ENABLED=false
 ```
 
----
-
-## 11. Database Initialization & Catalog Verification
-
-PLUTO vProctor stores its data in `backend/app/pluto.db`.
-
-### Initialize Tables (if not present)
+### 3. Run the Platform
 ```powershell
-backend\.venv\Scripts\python.exe -c "from backend.app.db.database import Base, engine; from backend.app.db.models import *; Base.metadata.create_all(bind=engine); print('Database schema ready.')"
-```
+# Option A: One-click Windows launcher
+.\run_dev.bat
 
-### Verify Catalog Invariants
-Confirm that all 1,799 questions and 14 historical legacy sessions are intact:
-```powershell
-backend\.venv\Scripts\python.exe -c "from backend.app.db.database import SessionLocal; from backend.app.db.models import User, Job, InterviewSession, Question; db=SessionLocal(); print(f'Users: {db.query(User).count()} | Jobs: {db.query(Job).count()} | Sessions: {db.query(InterviewSession).count()} | Questions: {db.query(Question).count()}'); db.close()"
-```
-
----
-
-## 12. Local AI Model Setup (Ollama & Faster-Whisper)
-
-### 12.1 Ollama (Optional but Recommended)
-Ollama powers the generative rubric evaluation. If Ollama is offline, the system automatically falls back to deterministic algorithmic rubric scoring.
-1. Download and install Ollama from [ollama.ai](https://ollama.ai).
-2. Start the daemon:
-   ```powershell
-   ollama serve
-   ```
-3. Pull the recommended evaluation model:
-   ```powershell
-   ollama pull qwen2.5:3b
-   ```
-
-### 12.2 Faster-Whisper
-Faster-Whisper runs locally on CPU using int8 quantization. The model (`base.en`, $\approx 140\text{ MB}$) downloads automatically from HuggingFace on the first interview run.
-
----
-
-## 13. Starting the Application
-
-### Method A: One-Click Startup (Recommended)
-Run the automated Windows batch launcher from the project root:
-```cmd
-run_dev.bat
-```
-This spawns:
-- **FastAPI Backend:** Running on `http://127.0.0.1:8000` with hot-reloading.
-- **React Frontend:** Running on `http://localhost:5173`.
-- Automatically opens your default web browser to `http://localhost:5173`.
-
-### Method B: Manual Dual-Terminal Startup
-#### Terminal 1 (Backend):
-```powershell
+# Option B: Manual dual-terminal
+# Terminal 1 (Backend API on :8000)
 backend\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --reload
-```
-#### Terminal 2 (Frontend):
-```powershell
-cd frontend
-npm run dev
+# Terminal 2 (Frontend Vite on :5173)
+npm --prefix frontend run dev
 ```
 
----
+</details>
 
-## 14. Accessing the Candidate & Admin Portals
+<details>
+<summary><b>Docker, PostgreSQL 16 & CPU Worker (click to expand)</b></summary>
 
-| Portal | Local URL | Role Required | Default Capabilities |
-|---|---|---|---|
-| **Candidate Portal** | `http://localhost:5173/login` | `candidate` | Practice interviews, resume library, recommendations, learning roadmaps, join rooms. |
-| **Admin Portal** | `http://localhost:5173/admin/login` | `admin`, `super_admin` | Room scheduler, live room controls, question sets, candidate governance, session audit. |
-| **Swagger API Docs** | `http://127.0.0.1:8000/docs` | Public / Dev | Interactive OpenAPI documentation for all 60+ endpoints. |
+<br />
 
----
+### Build & Smoke-Test the Offline Worker Image
+```bash
+docker build -f backend/Dockerfile.worker -t pluto-worker:local .
+docker run --rm --network none --memory 2g --memory-swap 2g \
+  -e HF_HUB_OFFLINE=1 -e WORKER_CONCURRENCY=1 \
+  -e DATABASE_URL=sqlite:///:memory: \
+  pluto-worker:local python -m backend.scripts.smoke_worker_image
+```
 
-## 15. Running Automated Verification Suites
+### Fresh PostgreSQL 16 + Alembic Migrations (`0001` → `0012`)
+```bash
+docker run -d --name pluto-pg -e POSTGRES_USER=pluto_user -e POSTGRES_PASSWORD=pluto_password -e POSTGRES_DB=pluto_db -p 127.0.0.1:5432:5432 postgres:16-alpine
+export DATABASE_URL="postgresql://pluto_user:pluto_password@127.0.0.1:5432/pluto_db"
+alembic upgrade head
+alembic check
+```
 
-Verify all layers of the platform with the automated test commands:
+See [`docs/deployment/POSTGRES_RUNBOOK.md`](docs/deployment/POSTGRES_RUNBOOK.md) and [`docs/deployment/WORKER_RUNBOOK.md`](docs/deployment/WORKER_RUNBOOK.md).
+
+</details>
+
+<details>
+<summary><b>Security, Resilience & Governance (click to expand)</b></summary>
+
+<br />
+
+- **Authentication:** Argon2id password hashing, **memory-only access tokens** (`AUTH_TOKEN_STORAGE=memory`, zero `localStorage` persistence), rotating HttpOnly refresh token families, double-submit CSRF, `BroadcastChannel('pluto_auth')` multi-tab login/logout sync, `navigator.locks` refresh race guard.
+- **Hardened Transport:** Strict CSP (zero CDN dependency — all 6 MediaPipe WASM files self-hosted in `frontend/public/mediapipe/wasm/`), magic-byte resume upload validation (PDF/DOCX/TXT, max 5 MB), ephemeral RFC coturn HMAC-SHA1 TURN credentials.
+- **Worker & Quota Resilience:** Durable `processing_jobs` queue with `SKIP LOCKED`, quota deferral ceiling (`LLM_QUOTA_MAX_DEFERRALS=60`, `LLM_QUOTA_MAX_DEFERRAL_SECONDS=7200`) surfacing `"waiting for scoring capacity"` before clean Layer-3 fallback, daily interview cap (IST midnight reset), Prometheus `/metrics` (bearer-gated), optional Sentry hook.
+- **Secret Hygiene:** `gitleaks` full-history triage verified clean (0 real keys leaked in git history). Always run `gitleaks protect --staged --no-banner` before committing.
+- Full reference: [`docs/SECURITY.md`](docs/SECURITY.md).
+
+</details>
+
+<details>
+<summary><b>Deploy to Zoho Catalyst (click to expand)</b></summary>
+
+<br />
 
 ```powershell
-# 1. Full Backend Pytest Regression Suite (198 passed)
-$env:PYTHONPATH='.'; backend\.venv\Scripts\pytest.exe backend/tests/ -v
-
-# 2. Batch 3 Candidate Governance Integration Tests (9 passed)
-$env:PYTHONPATH='.'; backend\.venv\Scripts\pytest.exe backend/tests/test_candidate_governance_and_completed_rooms.py -v
-
-# 3. Batch 2 Question-Set Management Integration Tests (8 passed)
-$env:PYTHONPATH='.'; backend\.venv\Scripts\pytest.exe backend/tests/test_question_sets_management.py -v
-
-# 4. Frontend Unit Test Suite (21 passed)
-npm --prefix frontend test
-
-# 5. Frontend Linter (0 errors)
-npm --prefix frontend run lint
-
-# 6. Frontend Production Build
+# 1. Build frontend and validate package
 npm --prefix frontend run build
+backend\.venv\Scripts\python.exe scripts\validate_deployment_package.py
+
+# 2. Sync frontend/dist -> backend/static_dist (when SERVE_SPA=true)
+# 3. Deploy AppSail and Web Client separately (avoids PowerShell comma split)
+catalyst deploy --only appsail
+catalyst deploy --only client
 ```
+
+Full checklist, env var matrix, and rollback steps: [`docs/deployment/GO_LIVE_CHECKLIST.md`](docs/deployment/GO_LIVE_CHECKLIST.md) and [`docs/deployment/ZOHO_DEPLOYMENT_GUIDE.md`](docs/deployment/ZOHO_DEPLOYMENT_GUIDE.md).
+
+</details>
+
+<details>
+<summary><b>Automated Verification & CI Gates (click to expand)</b></summary>
+
+<br />
+
+| Gate | Command | Status |
+| :--- | :--- | :--- |
+| **Backend Tests** | `backend\.venv\Scripts\python.exe -m pytest backend/tests/ -q --tb=short` | **361 passed**, 2 PG-only skipped, 0 failed (`157.30s`) |
+| **Fixture Gate** | `backend\.venv\Scripts\python.exe backend/scripts/evaluate_fixtures.py --gate-check` | **PASSED** (`Look-away 100%`, `Median err 2.07s ≤ 4.0s`) |
+| **Frontend Lint** | `npm --prefix frontend run lint` | **0 errors** (`oxlint`) |
+| **Frontend Unit Tests** | `npm --prefix frontend test` | **37/37 passed** |
+| **Frontend Build** | `npm --prefix frontend run build` | **1,966 modules**, all 18 JS chunks `< 500 kB` |
+| **Deploy Validator** | `backend\.venv\Scripts\python.exe scripts/validate_deployment_package.py` | **0 Errors · 0 Warnings · 0 Blockers** |
+| **Worker Imports** | `python -c "import av, cv2, mediapipe, sklearn, faster_whisper; print('WORKER_IMPORTS_OK')"` | **WORKER_IMPORTS_OK** |
+| **GitHub Actions** | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | `worker-image` · `backend-test-gate` · `postgres-migration-gate` · `frontend-build-gate` |
+
+</details>
 
 ---
 
-## 16. Project Directory Layout
+## Repository Layout
+
+The repository separates **runtime/deployment files** from **development-only archive docs** (`dev-docs/`, excluded from Docker & Catalyst builds):
 
 ```text
-D:\_TY\MDM\PLUTO-vProctor\
-├── backend/
-│   ├── alembic/                    # Schema migrations (revisions 0001 -> 0003)
-│   ├── app/
-│   │   ├── config.py               # Central settings, thresholds, and paths
-│   │   ├── main.py                 # FastAPI application, middleware, SPA serving
-│   │   ├── pluto.db                # Primary SQLite database
-│   │   ├── algorithms/             # 17 hand-implemented algorithms
-│   │   ├── db/                     # 22 SQLAlchemy models, bootstrap & sync
-│   │   ├── pipelines/              # Video gaze, audio ASR & disfluency DSP pipelines
-│   │   ├── routers/                # 15 modular REST & WebSocket route handlers
-│   │   └── services/               # Screening, question, eval, scoring & Catalyst services
-│   ├── scripts/                    # Fixture generation & diagnostic verification tools
-│   ├── requirements.txt            # Full local dependencies
-│   ├── requirements-hosted.txt     # Lightweight dependency profile for AppSail
-│   └── tests/                      # Backend pytest suite
-├── frontend/
-│   ├── src/
-│   │   ├── App.jsx                 # Client SPA route coordinator & state machine
-│   │   ├── components/             # 22 React UI components (Neo-brutalist theme)
-│   │   └── utils/                  # AuthClient, InterviewFSM, liveGazeDetector
-│   ├── tests/                      # Node.js frontend unit tests
-│   └── package.json                # Frontend npm configuration
-├── datasets/                       # Question catalog dataset (data/ & data1/)
-├── deploy/                         # Catalyst redirect SPA, staging TURN & Zoho templates
-├── docs/                           # Organized manuals, specs, benchmarks & deployment docs
-├── scripts/                        # Ingestion, model training, evals & deployment tooling
-├── storage/                        # Recordings, uploaded resumes, temp audio
-├── catalyst.json                   # Zoho Catalyst AppSail + client configuration
-└── run_dev.bat                     # Windows one-click development startup script
+PLUTO-vProctor/
+├── backend/                  # FastAPI API, Alembic (0001–0012), worker.py, Dockerfiles, tests/
+├── frontend/                 # React 19 + Vite 8 Neo-Brutalist SPA, self-hosted MediaPipe WASM, e2e/
+├── datasets/                 # Curated 1,799-question catalog (eval test split strictly isolated)
+├── deploy/                   # Catalyst redirect shell, staging TURN & Zoho templates
+├── loadtest/                 # grafana/k6 scripts (market, interview start, browse, upload, ws)
+├── scripts/                  # Benchmarks, migration, deploy, validation & eval CLI tools
+├── docs/                     # ACTIVE docs: Architecture, API, Schema, Security, Manuals, Deployment
+│   └── assets/               # Neo-Brutalist SVG banners & diagrams for README.md
+├── dev-docs/                 # ARCHIVE: planning/, logs/, spec/, reports/, benchmarks/, loadtest/
+├── storage/                  # Git-ignored local recordings, resumes, temp audio & benchmarks/
+├── catalyst.json             # Zoho Catalyst AppSail + Web Client config
+├── docker-compose*.yml       # Local SQLite, standard & staging Compose stacks
+└── run_dev.bat / run_dev.sh  # One-click local startup scripts
 ```
 
 ---
 
-## 17. Documentation Index
+## Documentation
 
-Detailed documentation is organized inside [`docs/`](file:///D:/_TY/MDM/PLUTO-vProctor/docs/):
-
-- **[Master Documentation Index (`docs/INDEX.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/INDEX.md):** Directory overview and complete navigation across all active docs.
-- **[Candidate User Manual (`docs/manuals/CANDIDATE_USER_MANUAL.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/manuals/CANDIDATE_USER_MANUAL.md):** Candidate guide covering registration, resumes, recommendations, self-practice, hosted rooms, scoring dossiers, and privacy.
-- **[Administrator User Manual (`docs/manuals/ADMIN_USER_MANUAL.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/manuals/ADMIN_USER_MANUAL.md):** Recruiter guide covering admin login, candidate governance, question sets, room scheduling, and live controls.
-- **[Local Operator Runbook (`docs/manuals/LOCAL_OPERATOR_RUNBOOK.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/manuals/LOCAL_OPERATOR_RUNBOOK.md):** Operational guide for local execution, health checks, backups, and shutdown.
-- **[Troubleshooting Guide (`docs/manuals/TROUBLESHOOTING.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/manuals/TROUBLESHOOTING.md):** Diagnostic procedures organized across 6 operational categories.
-- **[System Architecture (`docs/ARCHITECTURE.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/ARCHITECTURE.md):** Complete architectural specification for all subsystems.
-- **[API Reference (`docs/API.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/API.md):** Full specification of REST routes and WebRTC WebSocket signaling messages.
-- **[Database Schema (`docs/DATABASE_SCHEMA.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/DATABASE_SCHEMA.md):** Complete 22-table reference with constraints and ER diagram.
-- **[Security Architecture (`docs/SECURITY.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/SECURITY.md):** 14-domain security specification covering Argon2id, tokens, CSRF, RBAC, IDOR, and audit trails.
-- **[Zoho Catalyst Deployment Guide (`docs/deployment/ZOHO_DEPLOYMENT_GUIDE.md`)](file:///D:/_TY/MDM/PLUTO-vProctor/docs/deployment/ZOHO_DEPLOYMENT_GUIDE.md):** Deployment runbook for Zoho Catalyst AppSail and Web Client Hosting.
+| Active Reference (`docs/`) | Development Archive (`dev-docs/`) |
+| :--- | :--- |
+| [Documentation Index](docs/INDEX.md) | [Dev Archive Index](dev-docs/README.md) |
+| [System Architecture](docs/ARCHITECTURE.md) | [Upgrade Log](dev-docs/logs/UPGRADE_LOG.md) |
+| [API Reference](docs/API.md) | [Planning & Audit Specs](dev-docs/planning/) |
+| [Database Schema](docs/DATABASE_SCHEMA.md) | [Engineering Specs](dev-docs/spec/) |
+| [Algorithms & Complexity](docs/ALGORITHMS.md) | [PostgreSQL k6 Load Results](dev-docs/loadtest/POSTGRES_K6_RESULTS.md) |
+| [Scoring Methodology](docs/SCORING.md) | [Dataset & Eval Reports](dev-docs/reports/) |
+| [Security Architecture](docs/SECURITY.md) | [Benchmark Studies](dev-docs/benchmarks/) |
+| [Go-Live Checklist](docs/deployment/GO_LIVE_CHECKLIST.md) | [Decisions & Limitations](dev-docs/logs/) |
+| [Candidate Manual](docs/manuals/CANDIDATE_USER_MANUAL.md) · [Admin Manual](docs/manuals/ADMIN_USER_MANUAL.md) | [Mini Project Report (.docx)](dev-docs/reports/PLUTO_vProctor_Mini_Project_Report.docx) |
 
 ---
 
-## 18. Implementation Status & Deployment Readiness
+## Owner Actions Before Full Production Cutover
 
-### Verified Capabilities
-- All Core ML/CV Proctoring Pipelines (MediaPipe, iris divergence, Faster-Whisper, disfluencies).
-- Full Dual-Mode Interview Experience (Offline Self-Practice & Admin-Hosted Rooms).
-- Dual-browser WebRTC Peer-to-Peer media streaming (verified via Chrome CDP with 98,728 bytes / 199 RTP packets).
-- Complete Candidate Auth & RBAC (Argon2id, Refresh Token rotation families, CSRF double-submit, Portal separation).
-- Pre-Interview Universal Job Recommendations and Dynamic Learning Roadmaps.
-- Multi-Resume Library with Magic-Byte validation.
-- Database Invariants & Migrations (1,799 questions intact, 14 legacy sessions preserved).
-- Report Deep-Linking & PDF Dossier export (`/report/:sessionId`).
-- Full Admin Question-Set Lifecycle & Candidate Governance.
-- Zoho Catalyst Cloud Adapters (QuickML Foundation Models & Stratus S3 Object Storage with multi-layer offline fallback).
-- Zero-Error Deployment Validation (`scripts/validate_deployment_package.py` passes 24/24 checks).
-
-### Operational Environments
-- **Local Workstation (Offline):** 100% operational on Windows 11 with SQLite (`pluto.db`) and local Ollama (`qwen2.5:3b`).
-- **Cloud Staging (Zoho Catalyst):** Configured and packaged for AppSail (FastAPI) and Web Client Hosting (Vite SPA) under an ~$80/month budget envelope (8h/day schedule), supported by external RDS PostgreSQL and Coturn in `ap-south-1`. Launchable via `scripts/deploy_zoho_catalyst.bat` or `.sh`.
-- **Desktop Browser Requirement:** Desktop Google Chrome or Microsoft Edge is required for MediaPipe camera proctoring and WebRTC media streaming. Mobile devices are not supported for proctored sessions.
+- [ ] Provision managed **PostgreSQL 16** and deploy the dedicated **CPU worker** pointing to the shared DB & matching `WORKER_API_TOKEN_SECRET`.
+- [ ] Rotate the old bootstrap admin password from pre-redaction history in Catalyst.
+- [ ] Set `DEEPGRAM_API_KEY` (for live 30s smoke test & filled-pause ASR) and confirm Zoho QuickML / TURN credentials as needed.
+- [ ] Obtain written Adzuna permission before changing `ADZUNA_PUBLISHING_ENABLED=false` → `true`.
+- [ ] Upgrade local Node.js to `v24.22.1+` when using Zoho Catalyst CLI.

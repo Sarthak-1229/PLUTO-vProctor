@@ -21,7 +21,7 @@ from backend.app.algorithms.minhash import jaccard_from_signatures, minhash_sign
 
 DATASETS_DIR = ROOT_DIR / "datasets"
 PROCESSED_DIR = ROOT_DIR / "backend" / "app" / "data" / "processed"
-REPORT_FILE = ROOT_DIR / "docs" / "DATASET_REPORT.md"
+REPORT_FILE = ROOT_DIR / "dev-docs" / "reports" / "DATASET_REPORT.md"
 OUTPUT_FILE = PROCESSED_DIR / "qa_clean.jsonl"
 
 QUESTION_ALIASES = ["question", "prompt", "instruction", "q", "input"]

@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 220" width="1200" height="220" role="img" aria-label="7-Step Interview Wizard Pipeline">
+  <rect width="1200" height="220" rx="20" fill="#F4F0EA" stroke="#000000" stroke-width="4"/>
+
+  <text x="32" y="42" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="16" font-weight="900" fill="#000000" letter-spacing="1">7-STEP SELF-PRACTICE &amp; EVALUATION PIPELINE</text>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif">
+    <!-- Step 1 -->
+    <rect x="34" y="68" width="142" height="118" rx="14" fill="#000000"/>
+    <rect x="28" y="62" width="142" height="118" rx="14" fill="#FFE600" stroke="#000000" stroke-width="3.5"/>
+    <rect x="42" y="76" width="38" height="24" rx="6" fill="#000000"/>
+    <text x="61" y="93" text-anchor="middle" font-size="13" font-weight="900" fill="#FFE600">01</text>
+    <text x="42" y="128" font-size="16" font-weight="900" fill="#000000">Role</text>
+    <text x="42" y="148" font-size="12" font-weight="700" fill="#1f2937">Target role &amp;</text>
+    <text x="42" y="164" font-size="12" font-weight="700" fill="#1f2937">resume upload</text>
+
+    <!-- Arrow -->
+    <path d="M174 121 L188 121 M182 114 L189 121 L182 128" fill="none" stroke="#000000" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Step 2 -->
+    <rect x="196" y="68" width="142" height="118" rx="14" fill="#000000"/>
+    <rect x="190" y="62" width="142" height="118" rx="14" fill="#FFFFFF" stroke="#000000" stroke-width="3.5"/>
+    <rect x="204" y="76" width="38" height="24" rx="6" fill="#000000"/>
+    <text x="223" y="93" text-anchor="middle" font-size="13" font-weight="900" fill="#67E8F9">02</text>
+    <text x="204" y="128" font-size="16" font-weight="900" fill="#000000">Screening</text>
+    <text x="204" y="148" font-size="12" font-weight="700" fill="#1f2937">Fit score, gap</text>
+    <text x="204" y="164" font-size="12" font-weight="700" fill="#1f2937">&amp; consent</text>
+
+    <path d="M336 121 L350 121 M344 114 L351 121 L344 128" fill="none" stroke="#000000" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Step 3 -->
+    <rect x="358" y="68" width="142" height="118" rx="14" fill="#000000"/>
+    <rect x="352" y="62" width="142" height="118" rx="14" fill="#67E8F9" stroke="#000000" stroke-width="3.5"/>
+    <rect x="366" y="76" width="38" height="24" rx="6" fill="#000000"/>
+    <text x="385" y="93" text-anchor="middle" font-size="13" font-weight="900" fill="#FFFFFF">03</text>
+    <text x="366" y="128" font-size="16" font-weight="900" fill="#000000">Hardware</text>
+    <text x="366" y="148" font-size="12" font-weight="700" fill="#1f2937">Camera, mic</text>
+    <text x="366" y="164" font-size="12" font-weight="700" fill="#1f2937">&amp; ping check</text>
+
+    <path d="M498 121 L512 121 M506 114 L513 121 L506 128" fill="none" stroke="#000000" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Step 4 -->
+    <rect x="520" y="68" width="142" height="118" rx="14" fill="#000000"/>
+    <rect x="514" y="62" width="142" height="118" rx="14" fill="#FFFFFF" stroke="#000000" stroke-width="3.5"/>
+    <rect x="528" y="76" width="38" height="24" rx="6" fill="#000000"/>
+    <text x="547" y="93" text-anchor="middle" font-size="13" font-weight="900" fill="#A7F3D0">04</text>
+    <text x="528" y="128" font-size="16" font-weight="900" fill="#000000">Calibrate</text>
+    <text x="528" y="148" font-size="12" font-weight="700" fill="#1f2937">4s neutral gaze</text>
+    <text x="528" y="164" font-size="12" font-weight="700" fill="#1f2937">baseline</text>
+
+    <path d="M660 121 L674 121 M668 114 L675 121 L668 128" fill="none" stroke="#000000" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Step 5 -->
+    <rect x="682" y="68" width="142" height="118" rx="14" fill="#000000"/>
+    <rect x="676" y="62" width="142" height="118" rx="14" fill="#FECDD3" stroke="#000000" stroke-width="3.5"/>
+    <rect x="690" y="76" width="38" height="24" rx="6" fill="#000000"/>
+    <text x="709" y="93" text-anchor="middle" font-size="13" font-weight="900" fill="#FECDD3">05</text>
+    <text x="690" y="128" font-size="16" font-weight="900" fill="#000000">Interview</text>
+    <text x="690" y="148" font-size="12" font-weight="700" fill="#1f2937">Live proctor &amp;</text>
+    <text x="690" y="164" font-size="12" font-weight="700" fill="#1f2937">chunked upload</text>
+
+    <path d="M822 121 L836 121 M830 114 L837 121 L830 128" fill="none" stroke="#000000" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Step 6 -->
+    <rect x="844" y="68" width="142" height="118" rx="14" fill="#000000"/>
+    <rect x="838" y="62" width="142" height="118" rx="14" fill="#A7F3D0" stroke="#000000" stroke-width="3.5"/>
+    <rect x="852" y="76" width="38" height="24" rx="6" fill="#000000"/>
+    <text x="871" y="93" text-anchor="middle" font-size="13" font-weight="900" fill="#A7F3D0">06</text>
+    <text x="852" y="128" font-size="16" font-weight="900" fill="#000000">Worker ML</text>
+    <text x="852" y="148" font-size="12" font-weight="700" fill="#1f2937">ASR, gaze &amp;</text>
+    <text x="852" y="164" font-size="12" font-weight="700" fill="#1f2937">rubric scoring</text>
+
+    <path d="M984 121 L998 121 M992 114 L999 121 L992 128" fill="none" stroke="#000000" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Step 7 -->
+    <rect x="1006" y="68" width="166" height="118" rx="14" fill="#000000"/>
+    <rect x="1000" y="62" width="166" height="118" rx="14" fill="#FFE600" stroke="#000000" stroke-width="3.5"/>
+    <rect x="1014" y="76" width="38" height="24" rx="6" fill="#000000"/>
+    <text x="1033" y="93" text-anchor="middle" font-size="13" font-weight="900" fill="#FFE600">07</text>
+    <text x="1014" y="128" font-size="16" font-weight="900" fill="#000000">Dossier</text>
+    <text x="1014" y="148" font-size="12" font-weight="700" fill="#1f2937">Timeline, PDF &amp;</text>
+    <text x="1014" y="164" font-size="12" font-weight="700" fill="#1f2937">roadmap</text>
+  </g>
+</svg>

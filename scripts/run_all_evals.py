@@ -19,7 +19,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 
 DOCS_DIR = ROOT_DIR / "docs"
-EVAL_SUMMARY_PATH = DOCS_DIR / "EVALUATION_SUMMARY.md"
+EVAL_SUMMARY_PATH = ROOT_DIR / "dev-docs" / "reports" / "EVALUATION_SUMMARY.md"
 
 SCRIPTS = [
     ("Domain Classification", "scripts/evaluate_domain.py"),

@@ -263,7 +263,8 @@ def main():
         print(f"  * ASR WER:           {res['asr']['wer'] * 100:.1f}%")
 
     # Aggregate metrics
-    out_json = ROOT_DIR / "docs" / "FIXTURE_EVALUATION.json"
+    out_json = ROOT_DIR / "dev-docs" / "reports" / "FIXTURE_EVALUATION.json"
+    out_json.parent.mkdir(parents=True, exist_ok=True)
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump(all_results, f, indent=2)
 

@@ -23,7 +23,7 @@ k6 run `
 
 To save baseline results:
 ```powershell
-k6 run --summary-export docs/loadtest/browse-local-summary.json `
+k6 run --summary-export dev-docs/loadtest/browse-local-summary.json `
   -e BASE_URL=http://127.0.0.1:8000 `
   loadtest/browse.js
 ```

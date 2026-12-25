@@ -14,3 +14,5 @@ __pycache__/**
 .git/**
 storage
 storage/**
+dev-docs
+dev-docs/**

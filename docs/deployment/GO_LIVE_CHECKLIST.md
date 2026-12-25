@@ -27,7 +27,7 @@
 - [x] Docker build checks and the local offline model smoke script passed. The new `worker-image` GitHub Actions job builds `backend/Dockerfile.worker` and runs the smoke script without networking or provider credentials.
 - [ ] **Pending CI** — Record `WORKER_IMAGE_BYTES`, `WORKER_MODELS_OK` and `WORKER_SMOKE_PEAK_RSS_KIB` from the PR run. The 2 GiB smoke run measures worker process peak RSS during model loading and a short inference. Measure a representative long interview separately.
 - [ ] **BLOCKED (owner):** Exposed old bootstrap admin password rotated in Catalyst, admin login reset, sessions revoked.
-- [ ] **BLOCKED** — Supply `storage/benchmarks/benchmark_ref.webm` or `benchmark_ref.wav` and matching `benchmark_ref.txt`. Compare base.en, small.en and distil-large-v3 before recommending a default. Keep `base.en` active.
+- [x] **MEASURED (Whisper CPU int8 on `dev-docs/benchmarks/benchmark_ref.wav`, `68.18s`, 4 threads):** `base.en` WER **`14.94%`** (`4.02 s/audio-min`, est. 10-min: `40.2s`, `0` hard fillers); `small.en` WER **`5.19%`** (`32.6 s/audio-min`, est. 10-min: `326.0s`, `0` hard fillers). Keep `WHISPER_MODEL_SIZE=base.en` until owner approves switching to `small.en` (or enabling Deepgram primary for filler capture). `distil-large-v3` not yet benchmarked (`~1.5 GB` download).
 - [ ] **BLOCKED (`DEEPGRAM_API_KEY` not set):** Deepgram live 30s smoke test (`scripts/smoke_deepgram_live.py`).
 - [ ] **BLOCKED (owner):** Zoho QuickML credit balance & RPM/billing confirmed (if switching `LLM_PROVIDER_ORDER=quickml,groq`).
 - [ ] **BLOCKED (owner):** TURN server credentials provisioned (`TURN_SERVER_URLS`, `TURN_SHARED_SECRET`).

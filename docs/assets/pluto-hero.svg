@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-label="PLUTO vProctor — Multimodal AI Video Interview and Proctoring Platform">
+  <defs>
+    <pattern id="dotgrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="4" cy="4" r="1.5" fill="#d4cec4"/>
+    </pattern>
+  </defs>
+
+  <!-- Cream Neo-Brutalist Canvas -->
+  <rect width="1200" height="360" fill="#F4F0EA"/>
+  <rect width="1200" height="360" fill="url(#dotgrid)"/>
+
+  <!-- Decorative offset corner shapes -->
+  <rect x="1072" y="34" width="84" height="84" rx="16" fill="#000000"/>
+  <rect x="1064" y="26" width="84" height="84" rx="16" fill="#67E8F9" stroke="#000000" stroke-width="4"/>
+  <circle cx="1106" cy="68" r="20" fill="#FFE600" stroke="#000000" stroke-width="4"/>
+  <circle cx="1106" cy="68" r="7" fill="#000000"/>
+
+  <rect x="44" y="268" width="54" height="54" rx="12" fill="#000000"/>
+  <rect x="38" y="262" width="54" height="54" rx="12" fill="#FECDD3" stroke="#000000" stroke-width="4"/>
+  <path d="M55 289 L63 297 L77 281" fill="none" stroke="#000000" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Main Hero Card Shadow -->
+  <rect x="86" y="42" width="1040" height="278" rx="24" fill="#000000"/>
+  <!-- Main Hero Card -->
+  <rect x="76" y="32" width="1040" height="278" rx="24" fill="#FFFFFF" stroke="#000000" stroke-width="5"/>
+
+  <!-- Top Yellow Accent Strip -->
+  <path d="M76 56 A24 24 0 0 1 100 32 L1092 32 A24 24 0 0 1 1116 56 L1116 86 L76 86 Z" fill="#FFE600" stroke="#000000" stroke-width="5"/>
+
+  <!-- Window dots -->
+  <circle cx="112" cy="59" r="9" fill="#FF8080" stroke="#000000" stroke-width="3"/>
+  <circle cx="140" cy="59" r="9" fill="#FFFFFF" stroke="#000000" stroke-width="3"/>
+  <circle cx="168" cy="59" r="9" fill="#A7F3D0" stroke="#000000" stroke-width="3"/>
+
+  <!-- Window title -->
+  <text x="196" y="65" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="16" font-weight="900" fill="#000000" letter-spacing="1">PLUTO://VPROCTOR/EVALUATION-ENGINE</text>
+
+  <!-- Live pill inside top bar -->
+  <rect x="942" y="43" width="150" height="32" rx="10" fill="#000000"/>
+  <rect x="938" y="39" width="150" height="32" rx="10" fill="#A7F3D0" stroke="#000000" stroke-width="3"/>
+  <circle cx="962" cy="55" r="6" fill="#059669"/>
+  <text x="976" y="61" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="14" font-weight="900" fill="#000000">LIVE · APPSAIL</text>
+
+  <!-- Shield / Emblem Block -->
+  <rect x="116" y="120" width="108" height="108" rx="22" fill="#000000"/>
+  <rect x="108" y="112" width="108" height="108" rx="22" fill="#FFE600" stroke="#000000" stroke-width="4"/>
+  <!-- Geometric Shield Icon -->
+  <path d="M162 132 L192 144 L192 169 C192 187 179 201 162 208 C145 201 132 187 132 169 L132 144 Z" fill="#FFFFFF" stroke="#000000" stroke-width="4" stroke-linejoin="round"/>
+  <circle cx="162" cy="166" r="11" fill="#67E8F9" stroke="#000000" stroke-width="3.5"/>
+  <circle cx="162" cy="166" r="4" fill="#000000"/>
+
+  <!-- Main Heading -->
+  <text x="246" y="168" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="58" font-weight="900" fill="#000000" letter-spacing="-1">PLUTO vProctor</text>
+
+  <!-- Tagline -->
+  <text x="248" y="205" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="21" font-weight="700" fill="#1f2937">Multimodal AI Video Interview &amp; Proctoring Platform</text>
+  <text x="248" y="232" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#4b5563">478-landmark iris gaze tracking · acoustic disfluency DSP · WebRTC rooms · deterministic 4-bucket rubric</text>
+
+  <!-- Bottom Feature Pills -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="900" fill="#000000">
+    <rect x="112" y="254" width="176" height="34" rx="10" fill="#000000"/>
+    <rect x="108" y="250" width="176" height="34" rx="10" fill="#FFE600" stroke="#000000" stroke-width="3"/>
+    <text x="196" y="272" text-anchor="middle">FASTAPI + REACT 19</text>
+
+    <rect x="304" y="254" width="188" height="34" rx="10" fill="#000000"/>
+    <rect x="300" y="250" width="188" height="34" rx="10" fill="#67E8F9" stroke="#000000" stroke-width="3"/>
+    <text x="394" y="272" text-anchor="middle">MEDIAPIPE WASM</text>
+
+    <rect x="508" y="254" width="188" height="34" rx="10" fill="#000000"/>
+    <rect x="504" y="250" width="188" height="34" rx="10" fill="#A7F3D0" stroke="#000000" stroke-width="3"/>
+    <text x="598" y="272" text-anchor="middle">FASTER-WHISPER</text>
+
+    <rect x="712" y="254" width="178" height="34" rx="10" fill="#000000"/>
+    <rect x="708" y="250" width="178" height="34" rx="10" fill="#FECDD3" stroke="#000000" stroke-width="3"/>
+    <text x="797" y="272" text-anchor="middle">1,799 QUESTIONS</text>
+
+    <rect x="906" y="254" width="174" height="34" rx="10" fill="#000000"/>
+    <rect x="902" y="250" width="174" height="34" rx="10" fill="#F4F0EA" stroke="#000000" stroke-width="3"/>
+    <text x="989" y="272" text-anchor="middle">PG16 + CATALYST</text>
+  </g>
+</svg>
