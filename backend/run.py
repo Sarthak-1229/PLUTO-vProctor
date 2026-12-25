@@ -83,6 +83,36 @@ def _load_application() -> None:
         except Exception as check_err:
             print(f"[PLUTO AppSail] LLM startup check skipped: {check_err}", flush=True)
 
+        # Non-blocking initial free-feed market sync on hosted SQLite (worker handles Postgres later).
+        if settings.is_sqlite and getattr(settings, "MARKET_INGEST_ENABLED", True):
+            def _seed_market_if_empty() -> None:
+                try:
+                    from backend.app.db.database import SessionLocal
+                    from backend.app.db.models import JobPosting
+                    from backend.app.services.market_service import ingest_market_jobs
+                    from backend.app.services.job_sources import get_default_job_sources
+
+                    with SessionLocal() as db:
+                        active_cnt = db.query(JobPosting).filter(JobPosting.is_active.is_(True)).count()
+                        if active_cnt > 0:
+                            return
+                        free_sources = [s for s in get_default_job_sources() if s.name in {"arbeitnow", "remotive", "jobicy"}]
+                        summary = ingest_market_jobs(db, sources=free_sources, queries=[])
+                        print(f"[PLUTO AppSail] Initial free market sync complete: {summary}", flush=True)
+                        try:
+                            from backend.app.db.bootstrap import sync_sqlite_to_stratus
+                            sync_sqlite_to_stratus()
+                        except Exception:
+                            pass
+                except Exception as m_err:
+                    print(f"[PLUTO AppSail] Initial market sync skipped: {type(m_err).__name__}: {m_err}", flush=True)
+
+            threading.Thread(
+                target=_seed_market_if_empty,
+                name="pluto-market-initial-sync",
+                daemon=True,
+            ).start()
+
         _real_app = fastapi_app
         _job_queue = job_queue
         print("[PLUTO AppSail] FastAPI application loaded and ready.", flush=True)
