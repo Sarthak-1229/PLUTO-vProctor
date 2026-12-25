@@ -294,11 +294,13 @@ class Settings(BaseSettings):
     ADZUNA_APP_KEY: str = ""
     ADZUNA_BASE_URL: str = "https://api.adzuna.com/v1/api"
     ADZUNA_COUNTRY: str = "in"
-    ADZUNA_DAILY_CALL_BUDGET: int = Field(default=250, ge=1, le=50000)
-    ADZUNA_MAX_QUERIES_PER_RUN: int = Field(default=18, ge=1, le=100)
+    ADZUNA_DAILY_CALL_BUDGET: int = Field(default=1, ge=1, le=50000)
+    ADZUNA_MAX_QUERIES_PER_RUN: int = Field(default=1, ge=1, le=100)
+    ADZUNA_MIN_INTERVAL_HOURS: int = Field(default=168, ge=0, le=720)
+    ADZUNA_RESULTS_PER_PAGE: int = Field(default=50, ge=1, le=50)
     JOOBLE_KEY: str = ""
     MARKET_INGEST_ENABLED: bool = True
-    MARKET_INGEST_INTERVAL_HOURS: int = Field(default=6, ge=1, le=168)
+    MARKET_INGEST_INTERVAL_HOURS: int = Field(default=168, ge=1, le=168)
     MARKET_STALE_HOURS: int = Field(default=24, ge=1, le=720)
     MARKET_POSTING_EXPIRY_DAYS: int = Field(default=30, ge=1, le=365)
     MARKET_MISSED_RUNS_LIMIT: int = Field(default=2, ge=1, le=20)

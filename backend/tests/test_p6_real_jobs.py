@@ -112,6 +112,36 @@ def test_adzuna_quota_budget_and_market_unavailable_flag(market_db, monkeypatch)
     assert res["sources"][0]["status"] == "SKIPPED_QUOTA"
 
 
+def test_adzuna_weekly_cooldown_guard_and_defaults(market_db, monkeypatch):
+    """Default Adzuna settings cap usage to 1 call/week with max 50 results/call."""
+    assert settings.ADZUNA_DAILY_CALL_BUDGET == 1
+    assert settings.ADZUNA_MAX_QUERIES_PER_RUN == 1
+    assert settings.ADZUNA_MIN_INTERVAL_HOURS == 168
+    assert settings.ADZUNA_RESULTS_PER_PAGE == 50
+    assert settings.MARKET_INGEST_INTERVAL_HOURS == 168
+
+    monkeypatch.setattr(settings, "ADZUNA_PUBLISHING_ENABLED", True)
+    monkeypatch.setattr(settings, "ADZUNA_APP_ID", "id_fixture")
+    monkeypatch.setattr(settings, "ADZUNA_APP_KEY", "key_fixture")
+    monkeypatch.setattr(settings, "ADZUNA_DAILY_CALL_BUDGET", 5)
+
+    # Simulate a successful Adzuna call 2 days ago (within 168h cooldown)
+    two_days_ago = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(days=2)
+    market_db.add(IngestionRun(id="ing_prev_wk", source="adzuna", started_at=two_days_ago, finished_at=two_days_ago, status="SUCCESS"))
+    market_db.commit()
+
+    def _forbid_http(*args, **kwargs):
+        raise AssertionError("Adzuna HTTP request must not run during weekly cooldown")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _forbid_http)
+    res = ingest_market_jobs(
+        market_db,
+        sources=[AdzunaIndiaSource()],
+        queries=[{"what": "software", "where": "India"}],
+    )
+    assert res["sources"][0]["status"] == "SKIPPED_COOLDOWN"
+
+
 @pytest.mark.parametrize("source_type", [AdzunaIndiaSource, JoobleIndiaSource])
 def test_provider_errors_do_not_expose_urls(market_db, monkeypatch, caplog, source_type):
     """HTTP request logs, persisted failures and admin diagnostics must omit credentials."""
@@ -219,7 +249,7 @@ def test_saved_resume_requires_supported_family_and_preserves_backing_job(market
     assert db.query(InterviewSession).count() == 1
 
 
-def test_source_isolation_dedupe_expiry_and_db_traceability(market_db):
+def test_source_isolation_dedupe_expiry_and_db_traceability(market_db, monkeypatch):
     sync_role_families_from_disk(market_db, mark_legacy_jobs=False)
 
     now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
@@ -297,7 +327,10 @@ def test_source_isolation_dedupe_expiry_and_db_traceability(market_db):
     )
     assert be_row["open_postings"] == db_be_cnt == 1
 
-    # Expiry check: run adzuna twice returning only j1 -> j2 misses 2 runs and deactivates
+    # Expiry check: disable weekly cooldown so back-to-back mocked runs exercise missed-run expiry
+    monkeypatch.setattr(settings, "ADZUNA_MIN_INTERVAL_HOURS", 0)
+    monkeypatch.setattr(settings, "ADZUNA_DAILY_CALL_BUDGET", 10)
+    # Run adzuna twice returning only j1 -> j2 misses 2 runs and deactivates
     ingest_market_jobs(market_db, sources=[_FakeJobSource("adzuna", [j1])], queries=[])
     assert market_db.query(JobPosting).filter(JobPosting.external_id == "az_2").first().is_active is True
     ingest_market_jobs(market_db, sources=[_FakeJobSource("adzuna", [j1])], queries=[])

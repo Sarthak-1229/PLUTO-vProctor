@@ -273,8 +273,8 @@ def ingest_market_jobs(
                 )
                 .count()
             )
-            max_q = max(1, int(getattr(settings, "ADZUNA_MAX_QUERIES_PER_RUN", 18)))
-            budget = max(1, int(getattr(settings, "ADZUNA_DAILY_CALL_BUDGET", 250)))
+            max_q = max(1, int(getattr(settings, "ADZUNA_MAX_QUERIES_PER_RUN", 1)))
+            budget = max(1, int(getattr(settings, "ADZUNA_DAILY_CALL_BUDGET", 1)))
             est_calls_today = today_runs * max_q
             if est_calls_today + min(len(query_plan), max_q) > budget:
                 summary["sources"].append({
@@ -283,6 +283,27 @@ def ingest_market_jobs(
                     "reason": f"Daily call budget reached ({est_calls_today}/{budget})",
                 })
                 continue
+
+            min_interval_hours = max(0, int(getattr(settings, "ADZUNA_MIN_INTERVAL_HOURS", 168)))
+            if min_interval_hours > 0:
+                cutoff = now - datetime.timedelta(hours=min_interval_hours)
+                recent_success = (
+                    db.query(IngestionRun)
+                    .filter(
+                        IngestionRun.source == "adzuna",
+                        IngestionRun.status == "SUCCESS",
+                        IngestionRun.started_at >= cutoff,
+                    )
+                    .order_by(IngestionRun.started_at.desc())
+                    .first()
+                )
+                if recent_success is not None:
+                    summary["sources"].append({
+                        "source": "adzuna",
+                        "status": "SKIPPED_COOLDOWN",
+                        "reason": f"Weekly cooldown active ({min_interval_hours}h between Adzuna calls)",
+                    })
+                    continue
 
         run = IngestionRun(
             id=f"ing_{src.name}_{uuid.uuid4().hex[:10]}",

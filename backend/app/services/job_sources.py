@@ -199,6 +199,7 @@ class AdzunaIndiaSource(JobSource):
         reported_totals: List[int] = []
         calls_made = 0
 
+        results_per_page = max(1, min(50, int(getattr(settings, "ADZUNA_RESULTS_PER_PAGE", 50))))
         # Budget-safe cap: never exceed ADZUNA_MAX_QUERIES_PER_RUN per ingestion cycle
         for q in queries[:max_q]:
             what = q.get("what", "").strip()
@@ -206,7 +207,7 @@ class AdzunaIndiaSource(JobSource):
             params: Dict[str, Any] = {
                 "app_id": app_id,
                 "app_key": app_key,
-                "results_per_page": 25,
+                "results_per_page": results_per_page,
                 "content-type": "application/json",
             }
             if what:
