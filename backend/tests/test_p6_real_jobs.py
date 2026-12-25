@@ -142,6 +142,67 @@ def test_adzuna_weekly_cooldown_guard_and_defaults(market_db, monkeypatch):
     assert res["sources"][0]["status"] == "SKIPPED_COOLDOWN"
 
 
+def test_postings_and_live_jobs_filters_and_sorting(market_db):
+    from backend.app.services.external_jobs_service import get_live_external_jobs
+    from backend.app.services.market_service import get_market_role_postings
+
+    sync_role_families_from_disk(market_db, mark_legacy_jobs=False)
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    rows = [
+        JobPosting(
+            id="p_1", source="adzuna", external_id="e1", title="Zeta Backend Engineer",
+            normalized_title="zeta backend engineer", content_hash="h1_filter_test",
+            company="BetaCorp", location_city="Bengaluru", country="IN", work_mode="Hybrid",
+            level="Mid", role_family_id="backend-developer", skills_json=["Python", "SQL"],
+            salary_min=1200000, salary_max=1800000, salary_currency="INR",
+            apply_url="https://example.com/1", posted_at=now - datetime.timedelta(days=2),
+            first_seen_at=now, last_seen_at=now, is_active=True,
+        ),
+        JobPosting(
+            id="p_2", source="remotive", external_id="e2", title="Alpha Python Developer",
+            normalized_title="alpha python developer", content_hash="h2_filter_test",
+            company="AlphaCorp", location_city="Remote", country="GLOBAL", work_mode="Remote",
+            level="Senior", role_family_id="backend-developer", skills_json=["Python"],
+            salary_min=None, salary_max=None, salary_currency="USD",
+            apply_url="https://example.com/2", posted_at=now - datetime.timedelta(days=1),
+            first_seen_at=now, last_seen_at=now, is_active=True,
+        ),
+        JobPosting(
+            id="p_3", source="adzuna", external_id="e3", title="Senior Backend Architect",
+            normalized_title="senior backend architect", content_hash="h3_filter_test",
+            company="GammaCorp", location_city="Pune", country="IN", work_mode="Onsite",
+            level="Senior", role_family_id="backend-developer", skills_json=["Python", "Docker"],
+            salary_min=2500000, salary_max=3500000, salary_currency="INR",
+            apply_url="https://example.com/3", posted_at=now,
+            first_seen_at=now, last_seen_at=now, is_active=True,
+        ),
+    ]
+    market_db.add_all(rows)
+    market_db.commit()
+
+    # Role postings endpoint filters & NULL-last salary sorting
+    sal_desc = get_market_role_postings(market_db, "backend-developer", sort="salary_desc")
+    assert [x["id"] for x in sal_desc["items"]] == ["p_3", "p_1", "p_2"]
+
+    only_sal = get_market_role_postings(market_db, "backend-developer", has_salary=True, min_salary=2000000)
+    assert [x["id"] for x in only_sal["items"]] == ["p_3"]
+
+    by_src = get_market_role_postings(market_db, "backend-developer", source="remotive", query="python")
+    assert [x["id"] for x in by_src["items"]] == ["p_2"]
+
+    by_comp = get_market_role_postings(market_db, "backend-developer", sort="company")
+    assert [x["company"] for x in by_comp["items"]] == ["AlphaCorp", "BetaCorp", "GammaCorp"]
+
+    # Live external jobs endpoint filters, salary text formatting & sorting
+    live_sal = get_live_external_jobs(market_db, has_salary=True, sort="salary_desc")
+    assert [x["id"] for x in live_sal["jobs"]] == ["p_3", "p_1"]
+    assert live_sal["jobs"][0]["salary_text"] == "₹25.0 LPA – ₹35.0 LPA"
+
+    live_lvl = get_live_external_jobs(market_db, level="Senior", location="Pune")
+    assert [x["id"] for x in live_lvl["jobs"]] == ["p_3"]
+    assert live_lvl["total_matched"] == 1
+
+
 @pytest.mark.parametrize("source_type", [AdzunaIndiaSource, JoobleIndiaSource])
 def test_provider_errors_do_not_expose_urls(market_db, monkeypatch, caplog, source_type):
     """HTTP request logs, persisted failures and admin diagnostics must omit credentials."""
@@ -386,7 +447,11 @@ def test_market_reads_release_connections_before_serialization(market_db):
     for read in (
         lambda: list_market_roles(None, None, None, None, sessions),
         lambda: get_role_detail(None, "backend-developer", sessions),
-        lambda: list_role_postings(None, "backend-developer", None, None, None, 1, 10, sessions),
+        lambda: list_role_postings(
+            None, "backend-developer", None, None, None,
+            source=None, q=None, has_salary=False, min_salary=None, sort="newest",
+            page=1, page_size=10, sessions=sessions,
+        ),
         lambda: trending_skills(None, 10, sessions),
     ):
         assert asyncio.run(read()).status_code == 200

@@ -15,20 +15,38 @@ export function RoleDetailModal({ roleFamilyId, city = '', level = '', onClose, 
   const [postings, setPostings] = useState([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
+  const [searchQ, setSearchQ] = useState('')
+  const [sourceFilter, setSourceFilter] = useState('all')
+  const [workModeFilter, setWorkModeFilter] = useState('all')
+  const [levelFilter, setLevelFilter] = useState(level || '')
+  const [hasSalaryOnly, setHasSalaryOnly] = useState(false)
+  const [sortBy, setSortBy] = useState('newest')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+
+  useEffect(() => {
+    setLevelFilter(level || '')
+    setPage(1)
+  }, [level, roleFamilyId])
 
   useEffect(() => {
     if (!roleFamilyId) return undefined
     let active = true
     setLoading(true)
     setError('')
+    const qs = postingsQuery(city, levelFilter, page, {
+      q: searchQ,
+      source: sourceFilter,
+      work_mode: workModeFilter,
+      has_salary: hasSalaryOnly,
+      sort: sortBy,
+    })
     Promise.all([
       fetch(`/api/market/roles/${encodeURIComponent(roleFamilyId)}`).then(async (r) => {
         if (!r.ok) throw new Error('Failed to load role market details.')
         return r.json()
       }),
-      fetch(`/api/market/roles/${encodeURIComponent(roleFamilyId)}/postings?${postingsQuery(city, level, page)}`).then(async (r) => {
+      fetch(`/api/market/roles/${encodeURIComponent(roleFamilyId)}/postings?${qs}`).then(async (r) => {
         if (!r.ok) throw new Error('Could not load postings for these filters.')
         return r.json()
       }),
@@ -47,7 +65,7 @@ export function RoleDetailModal({ roleFamilyId, city = '', level = '', onClose, 
         if (active) setLoading(false)
       })
     return () => { active = false }
-  }, [roleFamilyId, city, level, page])
+  }, [roleFamilyId, city, levelFilter, page, searchQ, sourceFilter, workModeFilter, hasSalaryOnly, sortBy])
 
   if (!roleFamilyId) return null
   const deepLinks = buildDeepSearchLinks(detail?.display_name || roleFamilyId, city)
@@ -153,11 +171,78 @@ export function RoleDetailModal({ roleFamilyId, city = '', level = '', onClose, 
 
             {/* Active Postings */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-black uppercase">Active Postings ({total})</h3>
                 <span className="text-[10px] font-bold text-slate-600">
                   {detail.sources?.includes('adzuna') && <MarketSource source="adzuna" statistics />}
                 </span>
+              </div>
+              <div className="p-2.5 bg-white border-2 border-black rounded-xl flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={searchQ}
+                  onChange={(e) => { setSearchQ(e.target.value); setPage(1) }}
+                  placeholder="Search title, company, skill..."
+                  className="flex-1 min-w-[150px] px-2.5 py-1 bg-[#F4F0EA] border-2 border-black rounded-lg text-[11px] font-bold outline-none"
+                />
+                <select
+                  value={sourceFilter}
+                  onChange={(e) => { setSourceFilter(e.target.value); setPage(1) }}
+                  aria-label="Filter by source"
+                  className="px-2 py-1 bg-[#F4F0EA] border-2 border-black rounded-lg text-[10px] font-black uppercase"
+                >
+                  <option value="all">All Sources</option>
+                  <option value="adzuna">Adzuna</option>
+                  <option value="jooble">Jooble</option>
+                  <option value="arbeitnow">Arbeitnow</option>
+                  <option value="remotive">Remotive</option>
+                  <option value="jobicy">Jobicy</option>
+                  <option value="themuse">The Muse</option>
+                </select>
+                <select
+                  value={workModeFilter}
+                  onChange={(e) => { setWorkModeFilter(e.target.value); setPage(1) }}
+                  aria-label="Filter by work mode"
+                  className="px-2 py-1 bg-[#F4F0EA] border-2 border-black rounded-lg text-[10px] font-black uppercase"
+                >
+                  <option value="all">Any Mode</option>
+                  <option value="Remote">Remote</option>
+                  <option value="Hybrid">Hybrid</option>
+                  <option value="Onsite">Onsite</option>
+                </select>
+                <select
+                  value={levelFilter}
+                  onChange={(e) => { setLevelFilter(e.target.value); setPage(1) }}
+                  aria-label="Filter by level"
+                  className="px-2 py-1 bg-[#F4F0EA] border-2 border-black rounded-lg text-[10px] font-black uppercase"
+                >
+                  <option value="">Any Level</option>
+                  <option value="Intern">Intern</option>
+                  <option value="Entry">Entry / Junior</option>
+                  <option value="Mid">Mid</option>
+                  <option value="Senior">Senior</option>
+                </select>
+                <select
+                  value={sortBy}
+                  onChange={(e) => { setSortBy(e.target.value); setPage(1) }}
+                  aria-label="Sort postings"
+                  className="px-2 py-1 bg-[#FFE600] border-2 border-black rounded-lg text-[10px] font-black uppercase"
+                >
+                  <option value="newest">Sort: Newest</option>
+                  <option value="salary_desc">Sort: Highest Salary</option>
+                  <option value="salary_asc">Sort: Lowest Salary</option>
+                  <option value="company">Sort: Company A–Z</option>
+                  <option value="title">Sort: Title A–Z</option>
+                </select>
+                <label className="inline-flex items-center gap-1 text-[10px] font-black uppercase cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hasSalaryOnly}
+                    onChange={(e) => { setHasSalaryOnly(e.target.checked); setPage(1) }}
+                    className="accent-black"
+                  />
+                  <span>Salary only</span>
+                </label>
               </div>
               {postings.length === 0 ? (
                 <div className="bg-white border-2 border-dashed border-black rounded-xl p-6 text-center text-xs font-bold text-slate-600">

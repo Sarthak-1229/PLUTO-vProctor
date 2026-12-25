@@ -23,6 +23,10 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
   const [liveQuery, setLiveQuery] = useState('')
   const [liveSource, setLiveSource] = useState('all')
   const [liveWorkMode, setLiveWorkMode] = useState('all')
+  const [liveLevel, setLiveLevel] = useState('all')
+  const [liveLocation, setLiveLocation] = useState('')
+  const [liveHasSalary, setLiveHasSalary] = useState(false)
+  const [liveSort, setLiveSort] = useState('default')
 
   const loadRecommendations = async () => {
     setLoading(true)
@@ -39,7 +43,14 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
     }
   }
 
-  const loadLiveJobs = async (qVal = liveQuery, srcVal = liveSource, modeVal = liveWorkMode) => {
+  const loadLiveJobs = async (overrides = {}) => {
+    const qVal = overrides.q !== undefined ? overrides.q : liveQuery
+    const srcVal = overrides.source !== undefined ? overrides.source : liveSource
+    const modeVal = overrides.work_mode !== undefined ? overrides.work_mode : liveWorkMode
+    const lvlVal = overrides.level !== undefined ? overrides.level : liveLevel
+    const locVal = overrides.location !== undefined ? overrides.location : liveLocation
+    const salVal = overrides.has_salary !== undefined ? overrides.has_salary : liveHasSalary
+    const sortVal = overrides.sort !== undefined ? overrides.sort : liveSort
     setLoadingLive(true)
     setError('')
     try {
@@ -47,6 +58,10 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
       if (qVal.trim()) params.set('q', qVal.trim())
       if (srcVal !== 'all') params.set('source', srcVal)
       if (modeVal !== 'all') params.set('work_mode', modeVal)
+      if (lvlVal !== 'all') params.set('level', lvlVal)
+      if (locVal.trim()) params.set('location', locVal.trim())
+      if (salVal) params.set('has_salary', 'true')
+      if (sortVal && sortVal !== 'default') params.set('sort', sortVal)
       const res = await authFetch(`/api/jobs/live?${params.toString()}`)
       const body = await res.json()
       if (!res.ok) throw new Error(body.detail || 'Could not load postings.')
@@ -202,7 +217,7 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
         {/* TAB 2: Live Open-Source Platform Jobs */}
         {activeTab === 'live' && (
           <div className="space-y-5">
-            {/* Search & Filters */}
+            {/* Search, Filters & Sort */}
             <div className="p-3 bg-[#F4F0EA] border-2 border-black rounded-2xl flex flex-wrap items-center gap-2">
               <div className="relative flex-1 min-w-[200px]">
                 <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
@@ -210,17 +225,23 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
                   type="text"
                   value={liveQuery}
                   onChange={(e) => setLiveQuery(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && loadLiveJobs(liveQuery, liveSource, liveWorkMode)}
-                  placeholder="Search postings, Python, SQL, Data Analyst..."
+                  onKeyDown={(e) => e.key === 'Enter' && loadLiveJobs()}
+                  placeholder="Search title, company, Python, SQL..."
                   className="w-full pl-8 pr-3 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-bold outline-none"
                 />
               </div>
+              <input
+                type="text"
+                value={liveLocation}
+                onChange={(e) => setLiveLocation(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && loadLiveJobs()}
+                placeholder="City / Country"
+                className="w-32 px-2.5 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-bold outline-none"
+              />
               <select
                 value={liveSource}
-                onChange={(e) => {
-                  setLiveSource(e.target.value)
-                  loadLiveJobs(liveQuery, e.target.value, liveWorkMode)
-                }}
+                onChange={(e) => { setLiveSource(e.target.value); loadLiveJobs({ source: e.target.value }) }}
+                aria-label="Filter by source"
                 className="px-3 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-black uppercase outline-none"
               >
                 <option value="all">All sources</option>
@@ -233,10 +254,8 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
               </select>
               <select
                 value={liveWorkMode}
-                onChange={(e) => {
-                  setLiveWorkMode(e.target.value)
-                  loadLiveJobs(liveQuery, liveSource, e.target.value)
-                }}
+                onChange={(e) => { setLiveWorkMode(e.target.value); loadLiveJobs({ work_mode: e.target.value }) }}
+                aria-label="Filter by work mode"
                 className="px-3 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-black uppercase outline-none"
               >
                 <option value="all">Any Mode</option>
@@ -244,12 +263,57 @@ export function RecommendationsPage({ onSelectJobForInterview, onNavigate }) {
                 <option value="Hybrid">Hybrid</option>
                 <option value="Onsite">Onsite</option>
               </select>
+              <select
+                value={liveLevel}
+                onChange={(e) => { setLiveLevel(e.target.value); loadLiveJobs({ level: e.target.value }) }}
+                aria-label="Filter by experience level"
+                className="px-3 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-black uppercase outline-none"
+              >
+                <option value="all">Any Level</option>
+                <option value="Intern">Intern</option>
+                <option value="Entry">Entry / Junior</option>
+                <option value="Mid">Mid</option>
+                <option value="Senior">Senior</option>
+              </select>
+              <select
+                value={liveSort}
+                onChange={(e) => { setLiveSort(e.target.value); loadLiveJobs({ sort: e.target.value }) }}
+                aria-label="Sort job postings"
+                className="px-3 py-1.5 bg-[#FFE600] border-2 border-black rounded-xl text-xs font-black uppercase outline-none"
+              >
+                <option value="default">Sort: Best Match</option>
+                <option value="newest">Sort: Newest</option>
+                <option value="salary_desc">Sort: Highest Salary</option>
+                <option value="salary_asc">Sort: Lowest Salary</option>
+                <option value="company">Sort: Company A–Z</option>
+                <option value="title">Sort: Title A–Z</option>
+              </select>
+              <label className="inline-flex items-center gap-1.5 px-2 text-xs font-black uppercase cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={liveHasSalary}
+                  onChange={(e) => { setLiveHasSalary(e.target.checked); loadLiveJobs({ has_salary: e.target.checked }) }}
+                  className="accent-black"
+                />
+                <span>Salary only</span>
+              </label>
               <button
                 type="button"
-                onClick={() => loadLiveJobs(liveQuery, liveSource, liveWorkMode)}
+                onClick={() => loadLiveJobs()}
                 className="px-3.5 py-1.5 bg-black text-[#FFE600] border-2 border-black rounded-xl text-xs font-black uppercase"
               >
                 Filter
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLiveQuery(''); setLiveSource('all'); setLiveWorkMode('all')
+                  setLiveLevel('all'); setLiveLocation(''); setLiveHasSalary(false); setLiveSort('default')
+                  loadLiveJobs({ q: '', source: 'all', work_mode: 'all', level: 'all', location: '', has_salary: false, sort: 'default' })
+                }}
+                className="px-2.5 py-1.5 bg-white border-2 border-black rounded-xl text-[11px] font-black uppercase hover:bg-[#FECDD3]"
+              >
+                Clear
               </button>
             </div>
 

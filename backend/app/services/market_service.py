@@ -738,9 +738,16 @@ def get_market_role_postings(
     city: Optional[str] = None,
     work_mode: Optional[str] = None,
     level: Optional[str] = None,
+    source: Optional[str] = None,
+    query: Optional[str] = None,
+    has_salary: bool = False,
+    min_salary: Optional[float] = None,
+    sort: str = "newest",
     page: int = 1,
     page_size: int = 20,
 ) -> Dict[str, Any]:
+    from sqlalchemy import case
+
     q = db.query(JobPosting).filter(
         JobPosting.is_active == True,  # noqa: E712
         JobPosting.role_family_id == role_family_id,
@@ -751,15 +758,38 @@ def get_market_role_postings(
         q = q.filter(func.lower(JobPosting.work_mode) == work_mode.strip().lower())
     if level:
         q = q.filter(func.lower(JobPosting.level).contains(level.strip().lower(), autoescape=True))
+    if source and source.strip().lower() != "all":
+        q = q.filter(func.lower(JobPosting.source) == source.strip().lower())
+    if query and query.strip():
+        needle = query.strip().lower()
+        q = q.filter(
+            func.lower(JobPosting.title).contains(needle, autoescape=True)
+            | func.lower(JobPosting.company).contains(needle, autoescape=True)
+            | func.lower(func.coalesce(JobPosting.location_city, "")).contains(needle, autoescape=True)
+            | func.lower(func.coalesce(JobPosting.description_excerpt, "")).contains(needle, autoescape=True)
+        )
+    if has_salary:
+        q = q.filter((JobPosting.salary_max > 0) | (JobPosting.salary_min > 0))
+    if isinstance(min_salary, (int, float)) and min_salary > 0:
+        q = q.filter((JobPosting.salary_max >= min_salary) | (JobPosting.salary_min >= min_salary))
+
+    sort_key = (sort or "newest").strip().lower()
+    if sort_key == "salary_desc":
+        sal_val = func.coalesce(JobPosting.salary_max, JobPosting.salary_min)
+        q = q.order_by(case((sal_val.is_(None), 1), else_=0), sal_val.desc(), JobPosting.last_seen_at.desc())
+    elif sort_key == "salary_asc":
+        sal_val = func.coalesce(JobPosting.salary_min, JobPosting.salary_max)
+        q = q.order_by(case((sal_val.is_(None), 1), else_=0), sal_val.asc(), JobPosting.last_seen_at.desc())
+    elif sort_key == "company":
+        q = q.order_by(func.lower(JobPosting.company).asc(), JobPosting.last_seen_at.desc())
+    elif sort_key == "title":
+        q = q.order_by(func.lower(JobPosting.title).asc(), JobPosting.last_seen_at.desc())
+    else:
+        q = q.order_by(JobPosting.last_seen_at.desc(), JobPosting.posted_at.desc())
 
     total = q.count()
     offset = (max(1, page) - 1) * page_size
-    rows = (
-        q.order_by(JobPosting.last_seen_at.desc(), JobPosting.posted_at.desc())
-        .offset(offset)
-        .limit(page_size)
-        .all()
-    )
+    rows = q.offset(offset).limit(page_size).all()
     items = [
         {
             "id": r.id,

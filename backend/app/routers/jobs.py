@@ -83,11 +83,16 @@ def list_live_external_jobs(
     q: str = Query(default=""),
     source: str = Query(default="all"),
     work_mode: str = Query(default="all"),
+    level: str = Query(default="all"),
+    location: str = Query(default=""),
+    has_salary: bool = Query(default=False),
+    min_salary: Optional[float] = Query(default=None, ge=0),
+    sort: str = Query(default="default"),
     limit: int = Query(default=40, ge=1, le=100),
     current_user: Optional[User] = Depends(get_user_when_auth_enabled),
     db: Session = Depends(get_db),
 ):
-    """Return stored worker results and platform search links."""
+    """Return stored worker results with filters, sorting, and platform search links."""
     cand_skills: List[str] = []
     if current_user is not None:
         from backend.app.db.models import CandidateProfile
@@ -99,6 +104,11 @@ def list_live_external_jobs(
         query=q,
         source=source,
         work_mode=work_mode,
+        level=level,
+        location=location,
+        has_salary=has_salary,
+        min_salary=min_salary,
+        sort=sort,
         limit=limit,
         candidate_skills=cand_skills,
     )

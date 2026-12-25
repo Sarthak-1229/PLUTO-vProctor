@@ -111,11 +111,16 @@ async def list_role_postings(
     city: Optional[str] = Query(None),
     work_mode: Optional[str] = Query(None),
     level: Optional[str] = Query(None),
+    source: Optional[str] = Query(None),
+    q: Optional[str] = Query(None),
+    has_salary: bool = Query(False),
+    min_salary: Optional[float] = Query(None, ge=0),
+    sort: str = Query("newest"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=50),
     sessions: Callable = Depends(market_sessions),
 ) -> Response:
-    """Paginated active job postings mapped to the given role family."""
+    """Paginated active job postings mapped to the given role family with full filters and sorting."""
     return await _public_read(
         request,
         sessions, get_market_role_postings,
@@ -123,6 +128,11 @@ async def list_role_postings(
         city=city,
         work_mode=work_mode,
         level=level,
+        source=source,
+        query=q,
+        has_salary=has_salary,
+        min_salary=min_salary,
+        sort=sort,
         page=page,
         page_size=page_size,
     )

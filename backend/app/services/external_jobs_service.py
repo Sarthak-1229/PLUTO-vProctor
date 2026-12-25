@@ -214,16 +214,35 @@ def build_platform_search_links(query: str = "", skills: Optional[List[str]] = N
     ]
 
 
+def _format_salary_text(salary_min: Optional[float], salary_max: Optional[float], currency: Optional[str]) -> Optional[str]:
+    cur = (currency or "INR").strip().upper()
+    fmt = (lambda v: f"₹{v / 100000:.1f} LPA" if cur == "INR" and v >= 100000 else f"{'₹' if cur == 'INR' else cur + ' '}{int(round(v)):,}")
+    has_min = isinstance(salary_min, (int, float)) and salary_min > 0
+    has_max = isinstance(salary_max, (int, float)) and salary_max > 0
+    if has_min and has_max:
+        return fmt(float(salary_min)) if salary_min == salary_max else f"{fmt(float(salary_min))} – {fmt(float(salary_max))}"
+    if has_min:
+        return f"From {fmt(float(salary_min))}"
+    if has_max:
+        return f"Up to {fmt(float(salary_max))}"
+    return None
+
+
 def get_live_external_jobs(
     db: Session,
     *,
     query: str = "",
     source: str = "all",
     work_mode: str = "all",
+    level: str = "all",
+    location: str = "",
+    has_salary: bool = False,
+    min_salary: Optional[float] = None,
+    sort: str = "default",
     limit: int = 40,
     candidate_skills: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Read the worker-maintained market catalog, including when empty or stale."""
+    """Read the worker-maintained market catalog with filtering and sorting."""
     from backend.app.services.market_service import get_data_freshness
 
     freshness = get_data_freshness(db)
@@ -232,11 +251,18 @@ def get_live_external_jobs(
         q = q.filter(JobPosting.source == source.lower())
     if work_mode and work_mode.lower() != "all":
         q = q.filter(JobPosting.work_mode.ilike(work_mode.strip()))
+    if level and level.lower() != "all":
+        q = q.filter(JobPosting.level.ilike(f"%{level.strip()}%"))
+    if has_salary:
+        q = q.filter((JobPosting.salary_max > 0) | (JobPosting.salary_min > 0))
+    if isinstance(min_salary, (int, float)) and min_salary > 0:
+        q = q.filter((JobPosting.salary_max >= min_salary) | (JobPosting.salary_min >= min_salary))
     supported = {slug for slug, in db.query(RoleFamily.id).filter(
         RoleFamily.is_active.is_(True), RoleFamily.interview_supported.is_(True)
     )}
-    rows = q.order_by(JobPosting.last_seen_at.desc(), JobPosting.id).limit(200).all()
+    rows = q.order_by(JobPosting.last_seen_at.desc(), JobPosting.id).limit(500).all()
     q_low = (query or "").strip().lower()
+    loc_low = (location or "").strip().lower()
     cand_norm = {s.strip().lower() for s in (candidate_skills or []) if str(s).strip()}
 
     results: List[Dict[str, Any]] = []
@@ -244,8 +270,11 @@ def get_live_external_jobs(
     for row in rows:
         source_summary[row.source] = source_summary.get(row.source, 0) + 1
         skills_list = list(row.skills_json or [])
+        loc_display = row.location_city or row.country or ""
+        if loc_low and loc_low not in f"{loc_display} {row.country or ''}".lower():
+            continue
         if q_low:
-            hay = f"{row.title} {row.company} {row.location_city} {' '.join(skills_list)}".lower()
+            hay = f"{row.title} {row.company} {loc_display} {row.description_excerpt or ''} {' '.join(skills_list)}".lower()
             if q_low not in hay:
                 continue
 
@@ -255,18 +284,23 @@ def get_live_external_jobs(
             if (cand_norm and skills_list and matched_skills)
             else (15.0 if cand_norm else None)
         )
+        sal_min = float(row.salary_min) if row.salary_min is not None else None
+        sal_max = float(row.salary_max) if row.salary_max is not None else None
         results.append({
             "id": row.id,
             "source": row.source,
             "title": row.title,
             "company": row.company,
-            "location": row.location_city or row.country,
+            "location": loc_display,
             "work_mode": row.work_mode,
             "category": row.role_family_id,
             "level": row.level,
             "openings_count": row.vacancies_stated,
             "openings_label": f"{row.vacancies_stated} vacancies stated" if row.vacancies_stated else "Vacancies not disclosed",
-            "salary_text": None,
+            "salary_min": sal_min,
+            "salary_max": sal_max,
+            "salary_currency": row.salary_currency,
+            "salary_text": _format_salary_text(sal_min, sal_max, row.salary_currency),
             "skills": skills_list,
             "matched_skills": matched_skills,
             "match_score": match_pct,
@@ -277,11 +311,23 @@ def get_live_external_jobs(
             "fetched_at": row.last_seen_at.isoformat(),
         })
 
-    if cand_norm:
+    sort_key = (sort or "default").strip().lower()
+    if sort_key == "salary_desc":
+        results.sort(key=lambda x: (x["salary_max"] is None and x["salary_min"] is None, -(x["salary_max"] or x["salary_min"] or 0.0)))
+    elif sort_key == "salary_asc":
+        results.sort(key=lambda x: (x["salary_min"] is None and x["salary_max"] is None, (x["salary_min"] or x["salary_max"] or 0.0)))
+    elif sort_key == "newest":
+        results.sort(key=lambda x: (x["published_at"] or x["fetched_at"] or ""), reverse=True)
+    elif sort_key == "company":
+        results.sort(key=lambda x: (x["company"] or "").lower())
+    elif sort_key == "title":
+        results.sort(key=lambda x: (x["title"] or "").lower())
+    elif sort_key == "match" or (sort_key == "default" and cand_norm):
         results.sort(key=lambda x: -(x["match_score"] or 0.0))
 
     return {
         "jobs": results[:limit],
+        "total_matched": len(results),
         "total_cached": len(rows),
         "sources": source_summary,
         "last_refreshed_at": freshness["data_as_of"],

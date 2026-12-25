@@ -1,12 +1,18 @@
 /**
  * Formatting helpers for real job-market numbers, vacancies, freshness, and attribution (P6).
  */
-export function postingsQuery(city, level, page) {
+export function postingsQuery(city, level, page, extra = {}) {
   const params = new URLSearchParams()
   if (city) params.set('city', city)
   if (level) params.set('level', level)
+  if (extra.work_mode && extra.work_mode !== 'all') params.set('work_mode', extra.work_mode)
+  if (extra.source && extra.source !== 'all') params.set('source', extra.source)
+  if (extra.q && extra.q.trim()) params.set('q', extra.q.trim())
+  if (extra.has_salary) params.set('has_salary', 'true')
+  if (extra.min_salary) params.set('min_salary', String(extra.min_salary))
+  if (extra.sort && extra.sort !== 'newest') params.set('sort', extra.sort)
   params.set('page', String(page))
-  params.set('page_size', '10')
+  params.set('page_size', String(extra.page_size || 10))
   return params.toString()
 }
 
