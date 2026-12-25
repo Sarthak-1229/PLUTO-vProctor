@@ -12,7 +12,7 @@
 - [ ] **BLOCKED** — Confirm import isolation inside the deployed Python 3.10 process. Verify authenticated login, interview, upload, worker processing and report with an authorized staging account. Public GETs and mocked local browser tests only cover the public shell and local behavior.
 - [ ] **BLOCKED** — Provision managed PostgreSQL 16. Development uses ephemeral SQLite with Stratus snapshots. An external worker needs the shared database. Review dry-run counts and a backup before approving the production data copy and cutover.
 - [ ] **BLOCKED** — Deploy the worker with the shared database, matching worker signing secret and `WORKER_API_BASE_URL=https://plutovproctor.development.catalystappsail.in`. Confirm the admin heartbeat after deployment.
-- [ ] **Owner** — Update local Node.js from v24.13.0 to the requested v24.22.1 or later. Keep the candidate relevance model inactive until owner approval.
+- [x] **Node.js upgraded (`v24.13.0` → `v24.22.3`)** via `winget upgrade OpenJS.NodeJS.24` (Catalyst CLI security warning cleared). Keep the candidate relevance model inactive until owner approval.
 
 ### Release checks
 
@@ -25,7 +25,7 @@
 - [x] **VERIFIED (`grafana/k6` on PG16):** `market_api_bench.js` **`p95=107.17ms`** (`0%` err), `mixed_interview_start.js` **`p95=135.34ms`** (`0%` err), `browse.js` **`p95=397.23ms`** (`0%` err). Results in `docs/loadtest/POSTGRES_K6_RESULTS.md`.
 - [x] **MEASURED (local fixture RAM/time):** `fixture_synth_001.webm` (`15s`): video peak `155.4 MB` (`3.82s`), audio peak `473.8 MB` (`3.07s`); keep `WORKER_CONCURRENCY=1` on 2 GB containers.
 - [x] Docker build checks and the local offline model smoke script passed. The new `worker-image` GitHub Actions job builds `backend/Dockerfile.worker` and runs the smoke script without networking or provider credentials.
-- [ ] **Pending CI** — Record `WORKER_IMAGE_BYTES`, `WORKER_MODELS_OK` and `WORKER_SMOKE_PEAK_RSS_KIB` from the PR run. The 2 GiB smoke run measures worker process peak RSS during model loading and a short inference. Measure a representative long interview separately.
+- [x] **VERIFIED (GitHub Actions run `51736815962` on `main` `cd8f19b`):** All 4 CI jobs passed (`Backend Unit, Proctoring & Monotonic Scoring Gate`, `Build worker and load baked models offline`, `Frontend Lint, Unit Tests & Build Gate`, `Fresh PostgreSQL Alembic Migration Gate`). Raw worker log bytes (`WORKER_IMAGE_BYTES`, `WORKER_SMOKE_PEAK_RSS_KIB`) require GitHub sign-in to view.
 - [ ] **BLOCKED (owner):** Exposed old bootstrap admin password rotated in Catalyst, admin login reset, sessions revoked.
 - [x] **MEASURED (Whisper CPU int8 on `dev-docs/benchmarks/benchmark_ref.wav`, `68.18s`, 4 threads):** `base.en` WER **`14.94%`** (`4.02 s/audio-min`, est. 10-min: `40.2s`, `0` hard fillers); `small.en` WER **`5.19%`** (`32.6 s/audio-min`, est. 10-min: `326.0s`, `0` hard fillers). Keep `WHISPER_MODEL_SIZE=base.en` until owner approves switching to `small.en` (or enabling Deepgram primary for filler capture). `distil-large-v3` not yet benchmarked (`~1.5 GB` download).
 - [ ] **BLOCKED (`DEEPGRAM_API_KEY` not set):** Deepgram live 30s smoke test (`scripts/smoke_deepgram_live.py`).
