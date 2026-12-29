@@ -82,10 +82,11 @@ function MainApp() {
   )
 
   const navigate = (to) => {
-    if (typeof window !== 'undefined' && window.location.pathname !== to) {
+    const clean = (to || '/').split('?')[0].split('#')[0] || '/'
+    if (typeof window !== 'undefined' && (window.location.pathname + window.location.search) !== to) {
       window.history.pushState({}, '', to)
     }
-    setPathname(to)
+    setPathname(clean)
   }
 
   useEffect(() => {
@@ -113,6 +114,13 @@ function MainApp() {
   const [loadingScreening, setLoadingScreening] = useState(false)
   const [screeningError, setScreeningError] = useState('')
   const [bannerError, setBannerError] = useState('')
+  const [onboardingStatus, setOnboardingStatus] = useState({
+    checked: false,
+    complete: true,
+    profileCompleted: false,
+    hasActiveResume: false,
+    activeResume: null,
+  })
 
   // Reset session to start over
   const handleResetSession = () => {
@@ -217,11 +225,81 @@ function MainApp() {
     ? resolveRouteAccess({ pathname, authEnabled, user: currentUser })
     : { allowed: true, redirectTo: null, view: 'loading' }
 
+  const isCandidateOnboardingLocked = Boolean(
+    authReady &&
+      currentUser &&
+      currentUser.role === 'candidate' &&
+      onboardingStatus.checked &&
+      !onboardingStatus.complete
+  )
+
+  const CANDIDATE_LOCKED_VIEWS = ['practice', 'recommendations', 'resumes', 'roadmap', 'rooms-join']
+
+  useEffect(() => {
+    if (!authReady || !currentUser || currentUser.role !== 'candidate') {
+      setOnboardingStatus({
+        checked: true,
+        complete: true,
+        profileCompleted: true,
+        hasActiveResume: false,
+        activeResume: null,
+      })
+      return undefined
+    }
+    let active = true
+    setOnboardingStatus((prev) => ({ ...prev, checked: false }))
+    authFetch('/api/candidate/profile')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active) return
+        if (!data) {
+          setOnboardingStatus({
+            checked: true,
+            complete: false,
+            profileCompleted: false,
+            hasActiveResume: false,
+            activeResume: null,
+          })
+          return
+        }
+        const profDone = Boolean(data.profile?.profile_completed)
+        const hasRes = Boolean(data.has_active_resume ?? data.active_resume)
+        const complete = Boolean(data.onboarding_complete ?? (profDone && hasRes))
+        setOnboardingStatus({
+          checked: true,
+          complete,
+          profileCompleted: profDone,
+          hasActiveResume: hasRes,
+          activeResume: data.active_resume || null,
+        })
+      })
+      .catch(() => {
+        if (active) {
+          setOnboardingStatus({
+            checked: true,
+            complete: true,
+            profileCompleted: false,
+            hasActiveResume: false,
+            activeResume: null,
+          })
+        }
+      })
+    return () => { active = false }
+  }, [authReady, currentUser?.id, currentUser?.role])
+
   useEffect(() => {
     if (authReady && routeGuard.redirectTo && routeGuard.redirectTo !== pathname) {
       navigate(routeGuard.redirectTo)
+      return
     }
-  }, [authReady, routeGuard.redirectTo, pathname])
+    if (
+      isCandidateOnboardingLocked &&
+      CANDIDATE_LOCKED_VIEWS.includes(routeGuard.view) &&
+      pathname !== '/profile'
+    ) {
+      navigate('/profile?onboarding=1')
+    }
+  }, [authReady, routeGuard.redirectTo, routeGuard.view, pathname, isCandidateOnboardingLocked])
 
   // Multi-tab auth sync (BroadcastChannel + localStorage event fallback) and session-expired handling
   useEffect(() => {
@@ -268,6 +346,13 @@ function MainApp() {
     }
     setAccessToken(null)
     setCurrentUser(null)
+    setOnboardingStatus({
+      checked: false,
+      complete: true,
+      profileCompleted: false,
+      hasActiveResume: false,
+      activeResume: null,
+    })
     if (typeof window !== 'undefined' && window.localStorage) {
       try {
         window.localStorage.removeItem('pluto_user')
@@ -733,8 +818,10 @@ function MainApp() {
   }
 
   const handleStartFromSavedResume = async (resumeId, jobId) => {
-    const chosenJob = jobs.find((j) => j.id === jobId) || selectedJob
-    if (chosenJob) setSelectedJob(chosenJob)
+    const chosenJob = jobs.find((j) => j.id === jobId) || selectedJob || { id: jobId, title: jobId }
+    setSelectedJob(chosenJob)
+    setLoadingScreening(true)
+    setScreeningError('')
     try {
       const fd = new FormData()
       fd.append('job_id', jobId)
@@ -746,6 +833,14 @@ function MainApp() {
       if (!res.ok) throw new Error(extractApiErrorMessage(res.status, data, 'Could not start screening from saved resume.'))
       setScreeningResult(data)
       setSessionId(data.session_id)
+      if (data.job_title) {
+        setSelectedJob((prev) => ({
+          ...(prev || {}),
+          id: data.role_family_id || data.job_id || jobId,
+          title: data.job_title,
+          company: data.company || prev?.company || '',
+        }))
+      }
       setCandidateName(data.candidate_name || currentUser?.full_name || '')
       setCurrentStep('screening')
       setScreeningError('')
@@ -754,6 +849,8 @@ function MainApp() {
       const msg = err.message || 'Failed to launch saved-resume screening.'
       setScreeningError(msg)
       setBannerError(msg)
+    } finally {
+      setLoadingScreening(false)
     }
   }
 
@@ -778,6 +875,7 @@ function MainApp() {
           currentPath={pathname}
           onNavigate={navigate}
           onLogout={handleLogout}
+          onboardingLocked={isCandidateOnboardingLocked}
         />
 
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
@@ -818,6 +916,13 @@ function MainApp() {
                 }
                 broadcastAuthEvent({ type: 'LOGIN', user })
                 if (authMode === 'register') {
+                  setOnboardingStatus({
+                    checked: true,
+                    complete: false,
+                    profileCompleted: false,
+                    hasActiveResume: false,
+                    activeResume: null,
+                  })
                   navigate('/profile?onboarding=1')
                 } else {
                   navigate(user.role === 'admin' || user.role === 'super_admin' ? '/admin' : '/')
@@ -853,8 +958,34 @@ function MainApp() {
           {authReady && routeGuard.view === 'profile' && (
             <CandidateProfilePage
               onNavigate={navigate}
-              onProfileSaved={(p) => p?.full_name && setCandidateName(p.full_name)}
+              onboardingRequired={isCandidateOnboardingLocked}
+              onResumeUploaded={(resumeSummary) => {
+                setOnboardingStatus((prev) => ({
+                  ...prev,
+                  checked: true,
+                  hasActiveResume: true,
+                  activeResume: resumeSummary,
+                  complete: Boolean(prev.profileCompleted),
+                }))
+              }}
+              onProfileSaved={(p, meta) => {
+                if (p?.full_name) setCandidateName(p.full_name)
+                if (meta) {
+                  setOnboardingStatus({
+                    checked: true,
+                    complete: Boolean(meta.onboardingComplete),
+                    profileCompleted: Boolean(p?.profile_completed),
+                    hasActiveResume: Boolean(meta.hasActiveResume),
+                    activeResume: meta.activeResume || onboardingStatus.activeResume,
+                  })
+                }
+              }}
+              onStartInterviewFromSaved={handleStartFromSavedResume}
               onSelectJobForInterview={(jobId) => {
+                if (onboardingStatus.activeResume) {
+                  handleStartFromSavedResume(onboardingStatus.activeResume.id, jobId)
+                  return
+                }
                 const matched = jobs.find((j) => j.id === jobId)
                 if (matched) setSelectedJob(matched)
                 setCurrentStep('select')
@@ -874,6 +1005,10 @@ function MainApp() {
             <RecommendationsPage
               onNavigate={navigate}
               onSelectJobForInterview={(jobId) => {
+                if (onboardingStatus.activeResume) {
+                  handleStartFromSavedResume(onboardingStatus.activeResume.id, jobId)
+                  return
+                }
                 const matched = jobs.find((j) => j.id === jobId)
                 if (matched) setSelectedJob(matched)
                 setCurrentStep('select')
@@ -932,11 +1067,15 @@ function MainApp() {
                     setResumeFile(f)
                     setScreeningError('')
                   }}
+                  savedResume={onboardingStatus.activeResume}
                   candidateName={candidateName}
                   onCandidateNameChange={setCandidateName}
                   onSubmitScreening={handleSubmitScreening}
+                  onSubmitWithSavedResume={handleStartFromSavedResume}
                   loading={loadingScreening}
                   error={screeningError}
+                  currentUser={currentUser}
+                  onNavigate={navigate}
                 />
               )}
 

@@ -606,10 +606,12 @@ class ResumeService:
         candidate_edu = parsed_resume.get("education", {})
         cand_edu_rank = candidate_edu.get("rank", 0)
 
-        # 1. Skill Score
-        matched_required = [s for s in required_skills if s in candidate_skills]
-        missing_required = [s for s in required_skills if s not in candidate_skills]
-        matched_preferred = [s for s in preferred_skills if s in candidate_skills]
+        from backend.app.services.skill_matcher import skill_matches
+
+        # 1. Skill Score (supports multi-word phrases, synonyms, and strict word boundaries)
+        matched_required = [s for s in required_skills if skill_matches(candidate_skills, s)]
+        missing_required = [s for s in required_skills if s not in matched_required]
+        matched_preferred = [s for s in preferred_skills if skill_matches(candidate_skills, s)]
         total_matched_skills = len(matched_required) + len(matched_preferred)
 
         # Calculate weighted required coverage

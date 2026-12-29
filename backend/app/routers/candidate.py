@@ -127,7 +127,12 @@ def get_candidate_profile(
             "degree": (eff.get("education") or {}).get("degree") if isinstance(eff.get("education"), dict) else None,
             "confirmed_by_user": bool(rp.confirmed_by_user) if rp else False,
         }
-    return {"profile": _serialize_profile(current_user, prof), "active_resume": active_resume_info}
+    return {
+        "profile": _serialize_profile(current_user, prof),
+        "active_resume": active_resume_info,
+        "has_active_resume": active_resume_info is not None,
+        "onboarding_complete": bool(prof.profile_completed and active_resume_info is not None),
+    }
 
 
 @router.put("/profile")
@@ -204,7 +209,19 @@ def update_candidate_profile(
         current_user.id,
     )
 
-    return {"profile": _serialize_profile(current_user, prof)}
+    from backend.app.db.models import Resume
+
+    has_active_resume = (
+        db.query(Resume.id)
+        .filter(Resume.user_id == current_user.id, Resume.is_active.is_(True))
+        .first()
+        is not None
+    )
+    return {
+        "profile": _serialize_profile(current_user, prof),
+        "has_active_resume": has_active_resume,
+        "onboarding_complete": bool(prof.profile_completed and has_active_resume),
+    }
 
 
 @router.get("/history")

@@ -123,6 +123,16 @@ describe('Frontend auth & RBAC route guards', () => {
       resolveRouteAccess({ pathname: '/report/', authEnabled: false, user: null }),
       { allowed: true, redirectTo: '/', view: 'practice' },
     )
+
+    // 7. Query strings never break route resolution (/profile?onboarding=1, /login?reason=expired)
+    assert.deepEqual(
+      resolveRouteAccess({ pathname: '/profile?onboarding=1', authEnabled: true, user: candidate }),
+      { allowed: true, redirectTo: null, view: 'profile' },
+    )
+    assert.deepEqual(
+      resolveRouteAccess({ pathname: '/login?reason=expired', authEnabled: true, user: null }),
+      { allowed: true, redirectTo: null, view: 'login' },
+    )
   })
 })
 

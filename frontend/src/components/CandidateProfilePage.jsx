@@ -14,7 +14,14 @@ import {
 } from 'lucide-react'
 import { authFetch } from '../utils/authClient'
 
-export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobForInterview }) {
+export function CandidateProfilePage({
+  onProfileSaved,
+  onResumeUploaded,
+  onNavigate,
+  onSelectJobForInterview,
+  onStartInterviewFromSaved,
+  onboardingRequired = false,
+}) {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
@@ -23,9 +30,10 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
   // Resume Upload / Replace State
   const [uploadingResume, setUploadingResume] = useState(false)
   const [activeResume, setActiveResume] = useState(null)
+  const [profileCompleted, setProfileCompleted] = useState(false)
   const [uploadedResumeInfo, setUploadedResumeInfo] = useState(null)
   const [resumeNotice, setResumeNotice] = useState('')
-  const isOnboarding = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('onboarding') === '1'
+  const isOnboarding = onboardingRequired || (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('onboarding') === '1')
 
   // Job Recommendations State
   const [recommendationsData, setRecommendationsData] = useState(null)
@@ -69,6 +77,7 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
         if (data.active_resume) setActiveResume(data.active_resume)
         if (!data.profile) return
         const p = data.profile
+        setProfileCompleted(Boolean(p.profile_completed))
         setForm({
           full_name: p.full_name || '',
           headline: p.headline || '',
@@ -149,7 +158,7 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
       })
 
       if (data.resume) {
-        setActiveResume({
+        const resumeSummary = {
           id: data.resume.id,
           original_filename: data.resume.original_filename,
           file_size_bytes: data.resume.file_size_bytes,
@@ -158,7 +167,9 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
           experience_years: extractedExp,
           degree: extractedDegree,
           confirmed_by_user: false,
-        })
+        }
+        setActiveResume(resumeSummary)
+        if (onResumeUploaded) onResumeUploaded(resumeSummary)
       }
 
       setUploadedResumeInfo({
@@ -187,6 +198,19 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
 
   const handleSave = async (e) => {
     e.preventDefault()
+    if (!activeResume) {
+      setError('Please upload your resume first — it is required to complete your profile and unlock interviews.')
+      return
+    }
+    const skillsList = form.skillsText.split(',').map((s) => s.trim()).filter(Boolean)
+    if (skillsList.length === 0) {
+      setError('Please add at least one technical skill (or upload a resume to auto-fill your skills).')
+      return
+    }
+    if (!form.full_name.trim()) {
+      setError('Full name is required.')
+      return
+    }
     setSaving(true)
     setMessage('')
     setError('')
@@ -198,7 +222,7 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
         location: form.location,
         education_level: form.education_level,
         experience_years: Number(form.experience_years || 0),
-        technical_skills: form.skillsText.split(',').map((s) => s.trim()).filter(Boolean),
+        technical_skills: skillsList,
         preferred_roles: form.preferredRolesText.split(',').map((s) => s.trim()).filter(Boolean),
         portfolio_links: {
           ...(form.githubUrl ? { github: form.githubUrl } : {}),
@@ -213,8 +237,16 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail || 'Save failed.')
-      setMessage('Profile saved to database cleanly. Your job recommendations reflect these skills immediately.')
-      if (onProfileSaved) onProfileSaved(data.profile)
+      const completed = Boolean(data.profile?.profile_completed && (data.has_active_resume ?? Boolean(activeResume)))
+      setProfileCompleted(Boolean(data.profile?.profile_completed))
+      setMessage('Profile saved! Your matching job roles are updated below — start an interview or view all roles.')
+      if (onProfileSaved) {
+        onProfileSaved(data.profile, {
+          activeResume,
+          hasActiveResume: Boolean(data.has_active_resume ?? activeResume),
+          onboardingComplete: completed,
+        })
+      }
 
       // Refresh recommendations to reflect updated skills
       await loadRecommendations()
@@ -254,8 +286,9 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
             </button>
             <button
               type="button"
+              disabled={!activeResume || !profileCompleted}
               onClick={() => onNavigate('/recommendations')}
-              className="px-3.5 py-2 rounded-xl bg-[#A7F3D0] hover:bg-[#6EE7B7] border-2 border-black text-xs font-black uppercase shadow-[2px_2px_0px_0px_#000] flex items-center space-x-1.5"
+              className="px-3.5 py-2 rounded-xl bg-[#A7F3D0] hover:bg-[#6EE7B7] border-2 border-black text-xs font-black uppercase shadow-[2px_2px_0px_0px_#000] flex items-center space-x-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Compass className="w-4 h-4" />
               <span>Full Recommendations</span>
@@ -270,14 +303,25 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
         </div>}
         {error && <div className="mb-4 p-3 bg-[#FEE2E2] border-2 border-black rounded-xl text-xs font-bold text-black">{error}</div>}
 
-        {(isOnboarding && !activeResume) && (
-          <div className="mb-6 p-4 bg-[#FFE600] border-[3px] border-black rounded-2xl shadow-[4px_4px_0px_0px_#000] space-y-1">
+        {(isOnboarding || !activeResume || !profileCompleted) && (
+          <div
+            data-testid="onboarding-required-banner"
+            className="mb-6 p-4 bg-[#FFE600] border-[3px] border-black rounded-2xl shadow-[4px_4px_0px_0px_#000] space-y-2"
+          >
             <h2 className="text-sm font-black uppercase text-black">
-              Welcome! Step 1: Upload Your Resume to Build Your Profile
+              Required Setup: Complete Your Profile &amp; Upload Resume to Continue
             </h2>
-            <p className="text-xs font-bold text-black/80">
-              Upload your PDF, DOCX, or TXT resume below. We auto-fill your skills, experience, education, and contact links — edit anything before saving to the database.
+            <p className="text-xs font-bold text-black/85">
+              You must upload your resume and save your profile before accessing mock interviews, rooms, or all job roles.
             </p>
+            <div className="flex flex-wrap gap-2 text-[11px] font-black uppercase pt-1">
+              <span className={`px-2.5 py-0.5 rounded border-2 border-black ${activeResume ? 'bg-[#DCFCE7]' : 'bg-white'}`}>
+                {activeResume ? '✓' : '1.'} Resume Uploaded {activeResume ? '(Done)' : '(Required)'}
+              </span>
+              <span className={`px-2.5 py-0.5 rounded border-2 border-black ${form.skillsText.trim() && form.full_name.trim() && profileCompleted ? 'bg-[#DCFCE7]' : 'bg-white'}`}>
+                {form.skillsText.trim() && form.full_name.trim() && profileCompleted ? '✓' : '2.'} Profile Saved {profileCompleted ? '(Done)' : '(Required)'}
+              </span>
+            </div>
           </div>
         )}
 
@@ -496,14 +540,21 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
             />
           </label>
 
-          <button
-            type="submit"
-            disabled={saving}
-            className="px-6 py-3 rounded-xl bg-[#FFE600] hover:bg-[#ffdf00] border-2 border-black font-black text-xs uppercase shadow-[4px_4px_0px_0px_#000] flex items-center space-x-2"
-          >
-            <Save className="w-4 h-4 stroke-[2.5]" />
-            <span>{saving ? 'Saving Profile...' : 'Save Profile & Recalculate Job Matches'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="submit"
+              disabled={saving || !activeResume || !form.skillsText.trim() || !form.full_name.trim()}
+              className="px-6 py-3 rounded-xl bg-[#FFE600] hover:bg-[#ffdf00] border-2 border-black font-black text-xs uppercase shadow-[4px_4px_0px_0px_#000] flex items-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <Save className="w-4 h-4 stroke-[2.5]" />
+              <span>{saving ? 'Saving Profile...' : 'Save Profile & Recalculate Job Matches'}</span>
+            </button>
+            {!activeResume && (
+              <span className="text-xs font-black text-red-700">
+                Upload a resume above to enable saving.
+              </span>
+            )}
+          </div>
         </form>
       </div>
 
@@ -521,15 +572,26 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
               Computed in real time from your uploaded resume skills and candidate profile. Practice with targeted mock interviews.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={loadRecommendations}
-            disabled={loadingRecs}
-            className="px-3.5 py-1.5 rounded-xl bg-[#FFE600] hover:bg-[#ffdf00] border-2 border-black font-black text-xs uppercase shadow-[2px_2px_0px_0px_#000] flex items-center space-x-1.5"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingRecs ? 'animate-spin' : ''}`} />
-            <span>{loadingRecs ? 'Calculating...' : 'Refresh Matches'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={!activeResume || !profileCompleted}
+              onClick={() => onNavigate('/')}
+              className="px-3.5 py-1.5 rounded-xl bg-[#67E8F9] hover:bg-[#22D3EE] border-2 border-black font-black text-xs uppercase shadow-[2px_2px_0px_0px_#000] flex items-center space-x-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <span>View All Job Roles</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={loadRecommendations}
+              disabled={loadingRecs}
+              className="px-3.5 py-1.5 rounded-xl bg-[#FFE600] hover:bg-[#ffdf00] border-2 border-black font-black text-xs uppercase shadow-[2px_2px_0px_0px_#000] flex items-center space-x-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingRecs ? 'animate-spin' : ''}`} />
+              <span>{loadingRecs ? 'Calculating...' : 'Refresh Matches'}</span>
+            </button>
+          </div>
         </div>
 
         {loadingRecs && (
@@ -595,13 +657,20 @@ export function CandidateProfilePage({ onProfileSaved, onNavigate, onSelectJobFo
                     )}
                   </div>
 
-                  {rec.interview_job_id && onSelectJobForInterview && (
+                  {rec.interview_job_id && (onStartInterviewFromSaved || onSelectJobForInterview) && (
                     <button
                       type="button"
-                      onClick={() => onSelectJobForInterview(rec.interview_job_id)}
-                      className="w-full py-2.5 rounded-xl bg-white hover:bg-[#FFE600] border-2 border-black font-black text-xs uppercase flex items-center justify-center space-x-1.5 shadow-[2px_2px_0px_0px_#000] transition-colors"
+                      disabled={!activeResume || !profileCompleted}
+                      onClick={() => {
+                        if (activeResume && onStartInterviewFromSaved) {
+                          onStartInterviewFromSaved(activeResume.id, rec.interview_job_id)
+                        } else if (onSelectJobForInterview) {
+                          onSelectJobForInterview(rec.interview_job_id)
+                        }
+                      }}
+                      className="w-full py-2.5 rounded-xl bg-white hover:bg-[#FFE600] border-2 border-black font-black text-xs uppercase flex items-center justify-center space-x-1.5 shadow-[2px_2px_0px_0px_#000] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      <span>Practice Mock Interview</span>
+                      <span>{activeResume && profileCompleted ? 'Start Mock Interview' : 'Save Profile to Start'}</span>
                       <ArrowRight className="w-3.5 h-3.5 stroke-[2.5]" />
                     </button>
                   )}

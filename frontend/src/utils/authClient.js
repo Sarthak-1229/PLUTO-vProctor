@@ -272,6 +272,8 @@ export async function authFetch(url, options = {}) {
 export function resolveRouteAccess({ pathname, authEnabled, user }) {
   const cleanPath =
     (pathname || '/')
+      .split('?')[0]
+      .split('#')[0]
       .replace(/^\/app(?=\/|$)/, '')
       .replace(/\/index\.html$/, '')
       .replace(/\/+$/, '') || '/'

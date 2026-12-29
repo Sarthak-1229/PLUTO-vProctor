@@ -15,6 +15,7 @@ import {
 import { MarketSource } from './MarketSource'
 import { RoleDetailModal } from './RoleDetailModal'
 import { formatOpenPostingsLabel } from '../utils/marketFormat'
+import { authFetch } from '../utils/authClient'
 
 const INDIA_CITIES = ['', 'Bengaluru', 'Hyderabad', 'Pune', 'Mumbai', 'Delhi-NCR', 'Chennai', 'Kolkata', 'Ahmedabad']
 const LEVELS = [
@@ -29,19 +30,44 @@ export function RoleSelectStep({
   onSelectJob,
   resumeFile,
   onResumeChange,
+  savedResume = null,
   candidateName,
   onCandidateNameChange,
   onSubmitScreening,
+  onSubmitWithSavedResume,
   loading,
   error = '',
+  currentUser = null,
+  onNavigate,
 }) {
   const [searchQuery, setSearchQuery] = useState('')
   const [cityFilter, setCityFilter] = useState('')
   const [levelFilter, setLevelFilter] = useState('')
+  const [sortBy, setSortBy] = useState('match')
+  const [matchMap, setMatchMap] = useState({})
+  const [showReplaceUpload, setShowReplaceUpload] = useState(false)
   const [marketMeta, setMarketMeta] = useState({ data_as_of: null, sources: [], sources_enabled: false, market_data_available: false, is_stale: false, loaded: false })
   const [marketRoles, setMarketRoles] = useState([])
   const [detailRoleId, setDetailRoleId] = useState(null)
   const [isDragging, setIsDragging] = useState(false)
+
+  // Load resume-based role suitability scores for signed-in users
+  useEffect(() => {
+    if (!currentUser) return undefined
+    let active = true
+    authFetch('/api/jobs/recommendations?limit=25')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => {
+        if (!active || !Array.isArray(body?.recommendations)) return
+        const next = {}
+        for (const rec of body.recommendations) {
+          if (rec?.target_id) next[rec.target_id] = rec
+        }
+        setMatchMap(next)
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [currentUser, savedResume?.id])
 
   useEffect(() => {
     let active = true
@@ -85,16 +111,26 @@ export function RoleSelectStep({
 
   const activeJobs = marketRoles
 
-  const filteredJobs = activeJobs.filter((job) => {
-    if (!job) return false
-    const q = searchQuery.toLowerCase().trim()
-    if (!q) return true
-    const titleMatch = (job.title || '').toLowerCase().includes(q)
-    const aliasMatch = Array.isArray(job.aliases) && job.aliases.some((a) => String(a).toLowerCase().includes(q))
-    const domainMatch = Array.isArray(job.question_domains) && job.question_domains.some((d) => String(d).toLowerCase().includes(q))
-    const skillMatch = Array.isArray(job.required_skills) && job.required_skills.some((s) => String(s).toLowerCase().includes(q))
-    return titleMatch || aliasMatch || domainMatch || skillMatch
-  })
+  const filteredJobs = activeJobs
+    .filter((job) => {
+      if (!job) return false
+      const q = searchQuery.toLowerCase().trim()
+      if (!q) return true
+      const titleMatch = (job.title || '').toLowerCase().includes(q)
+      const aliasMatch = Array.isArray(job.aliases) && job.aliases.some((a) => String(a).toLowerCase().includes(q))
+      const domainMatch = Array.isArray(job.question_domains) && job.question_domains.some((d) => String(d).toLowerCase().includes(q))
+      const skillMatch = Array.isArray(job.required_skills) && job.required_skills.some((s) => String(s).toLowerCase().includes(q))
+      return titleMatch || aliasMatch || domainMatch || skillMatch
+    })
+    .slice()
+    .sort((a, b) => {
+      if (sortBy === 'postings') return (b.open_postings || 0) - (a.open_postings || 0)
+      if (sortBy === 'title') return (a.title || '').localeCompare(b.title || '')
+      const ma = matchMap[a.id]?.match_score ?? -1
+      const mb = matchMap[b.id]?.match_score ?? -1
+      if (mb !== ma) return mb - ma
+      return (b.open_postings || 0) - (a.open_postings || 0)
+    })
 
   // Auto-select first interview-supported role if none selected
   useEffect(() => {
@@ -134,8 +170,9 @@ export function RoleSelectStep({
           Step 1: Choose Role &amp; Upload Resume
         </h1>
         <p className="text-sm font-bold text-black/80 max-w-2xl">
-          Pick a real IT role family backed by verified dataset questions and counts from stored job postings.
-          Upload your resume to evaluate profile fit and launch a tailored mock interview.
+          {savedResume
+            ? 'Pick a role family matched to your saved resume and launch your mock interview instantly — no re-upload needed.'
+            : 'Pick a real IT role family backed by verified dataset questions and counts from stored job postings. Upload your resume to evaluate profile fit and launch a tailored mock interview.'}
         </p>
       </div>
 
@@ -202,11 +239,21 @@ export function RoleSelectStep({
                   <option key={lv.value} value={lv.value}>{lv.label}</option>
                 ))}
               </select>
+              <select
+                aria-label="Sort role families"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value)}
+                className="px-2.5 py-1 bg-[#FFE600] border-2 border-black rounded-lg text-[11px] font-black uppercase"
+              >
+                <option value="match">Sort: Best Match</option>
+                <option value="postings">Sort: Open Postings</option>
+                <option value="title">Sort: A–Z</option>
+              </select>
             </div>
           </div>
 
-          {/* Role List */}
-          <div className="space-y-3 max-h-[460px] overflow-y-auto pr-1">
+          {/* Role List (enlarged scroll container) */}
+          <div className="space-y-3 max-h-[680px] overflow-y-auto pr-1">
             {filteredJobs.length === 0 ? (
               <div className="text-center py-10 font-bold text-xs uppercase text-slate-500 bg-[#F4F0EA] rounded-xl border-2 border-dashed border-black">
                 {marketMeta.error ? 'Could not load roles. Please retry in a moment.'
@@ -216,6 +263,8 @@ export function RoleSelectStep({
               filteredJobs.map((job) => {
                 const isSelected = selectedJob?.id === job.id
                 const supported = job.interview_supported !== false
+                const rec = matchMap[job.id]
+                const score = typeof rec?.match_score === 'number' ? Math.round(rec.match_score) : null
                 return (
                   <div
                     key={job.id}
@@ -242,6 +291,15 @@ export function RoleSelectStep({
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {score !== null && (
+                          <span
+                            className={`px-2 py-0.5 rounded border border-black text-[10px] font-mono font-black ${
+                              score >= 60 ? 'bg-[#DCFCE7] text-emerald-950' : score >= 35 ? 'bg-[#FFE600] text-black' : 'bg-white text-slate-700'
+                            }`}
+                          >
+                            {score}% Fit
+                          </span>
+                        )}
                         {!supported ? (
                           <span className="px-2 py-0.5 rounded bg-slate-200 border border-black text-[10px] font-black uppercase">
                             Coming Soon
@@ -325,45 +383,97 @@ export function RoleSelectStep({
 
             <div className="space-y-1.5">
               <label className="text-xs font-black uppercase text-slate-700">Resume Document</label>
-              <div
-                onDragOver={handleDragOver}
-                onDragLeave={handleDragLeave}
-                onDrop={handleDrop}
-                className={`border-2 border-dashed border-black rounded-xl p-6 text-center cursor-pointer transition-colors ${
-                  isDragging
-                    ? 'bg-[#FEF9C3]'
-                    : resumeFile
-                    ? 'bg-[#DCFCE7]'
-                    : 'bg-[#F4F0EA] hover:bg-slate-50'
-                }`}
-                onClick={() => document.getElementById('resume-file-input').click()}
-              >
-                <input
-                  id="resume-file-input"
-                  type="file"
-                  accept=".pdf,.docx,.txt"
-                  className="hidden"
-                  onChange={(e) => {
-                    if (e.target.files?.[0]) onResumeChange(e.target.files[0])
-                  }}
-                />
-                <FileText className="w-10 h-10 mx-auto text-black stroke-[2] mb-2" />
-                {resumeFile ? (
-                  <div className="space-y-1">
-                    <p className="text-xs font-black text-black break-all">{resumeFile.name}</p>
-                    <p className="text-[10px] font-bold text-slate-600">
-                      {(resumeFile.size / 1024).toFixed(1)} KB • Click to replace
-                    </p>
+              {savedResume && !resumeFile && !showReplaceUpload ? (
+                <div
+                  data-testid="saved-resume-card"
+                  className="p-4 bg-[#DCFCE7] border-2 border-black rounded-xl shadow-[3px_3px_0px_0px_#000] space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <CheckCircle2 className="w-5 h-5 text-emerald-800 shrink-0 mt-0.5 stroke-[2.5]" />
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-black uppercase text-emerald-950">Using Your Saved Resume</p>
+                        <p className="text-xs font-black text-black break-all mt-0.5">{savedResume.original_filename}</p>
+                        <p className="text-[10px] font-bold text-emerald-900 mt-0.5">
+                          {savedResume.skills_count || 0} skills parsed
+                          {savedResume.file_size_bytes ? ` • ${Math.max(1, Math.round(savedResume.file_size_bytes / 1024))} KB` : ''}
+                        </p>
+                      </div>
+                    </div>
                   </div>
-                ) : (
-                  <div className="space-y-1">
-                    <p className="text-xs font-black text-black uppercase">
-                      Drop your resume here, or <span className="underline">browse</span>
-                    </p>
-                    <p className="text-[10px] font-bold text-slate-500">Supports PDF, DOCX, TXT up to 10 MB</p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowReplaceUpload(true)}
+                      className="px-2.5 py-1 bg-white hover:bg-[#FFE600] border-2 border-black rounded-lg text-[10px] font-black uppercase"
+                    >
+                      Use Different File
+                    </button>
+                    {onNavigate && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('/profile')}
+                        className="px-2.5 py-1 bg-white hover:bg-[#67E8F9] border-2 border-black rounded-lg text-[10px] font-black uppercase"
+                      >
+                        Edit Profile
+                      </button>
+                    )}
                   </div>
-                )}
-              </div>
+                </div>
+              ) : (
+                <div
+                  onDragOver={handleDragOver}
+                  onDragLeave={handleDragLeave}
+                  onDrop={handleDrop}
+                  className={`border-2 border-dashed border-black rounded-xl p-6 text-center cursor-pointer transition-colors ${
+                    isDragging
+                      ? 'bg-[#FEF9C3]'
+                      : resumeFile
+                      ? 'bg-[#DCFCE7]'
+                      : 'bg-[#F4F0EA] hover:bg-slate-50'
+                  }`}
+                  onClick={() => document.getElementById('resume-file-input').click()}
+                >
+                  <input
+                    id="resume-file-input"
+                    type="file"
+                    accept=".pdf,.docx,.txt"
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files?.[0]) onResumeChange(e.target.files[0])
+                    }}
+                  />
+                  <FileText className="w-10 h-10 mx-auto text-black stroke-[2] mb-2" />
+                  {resumeFile ? (
+                    <div className="space-y-1">
+                      <p className="text-xs font-black text-black break-all">{resumeFile.name}</p>
+                      <p className="text-[10px] font-bold text-slate-600">
+                        {(resumeFile.size / 1024).toFixed(1)} KB • Click to replace
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <p className="text-xs font-black text-black uppercase">
+                        Drop your resume here, or <span className="underline">browse</span>
+                      </p>
+                      <p className="text-[10px] font-bold text-slate-500">Supports PDF, DOCX, TXT up to 10 MB</p>
+                    </div>
+                  )}
+                  {savedResume && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onResumeChange(null)
+                        setShowReplaceUpload(false)
+                      }}
+                      className="mt-2 px-2.5 py-1 bg-white border border-black rounded text-[10px] font-black uppercase"
+                    >
+                      Back to Saved Resume
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {selectedJob && (
@@ -387,8 +497,14 @@ export function RoleSelectStep({
           )}
 
           <button
-            disabled={!selectedJob || selectedUnsupported || !resumeFile || loading}
-            onClick={onSubmitScreening}
+            disabled={!selectedJob || selectedUnsupported || (!resumeFile && !savedResume) || loading}
+            onClick={() => {
+              if (!resumeFile && savedResume && onSubmitWithSavedResume) {
+                onSubmitWithSavedResume(savedResume.id, selectedJob.id)
+              } else {
+                onSubmitScreening()
+              }
+            }}
             className="w-full py-3.5 rounded-xl bg-[#FFE600] hover:bg-[#ffdf00] border-[3px] border-black font-black text-black text-xs uppercase shadow-[4px_4px_0px_0px_#000] hover:-translate-y-0.5 active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_#000] disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center justify-center space-x-2"
           >
             {loading ? (
@@ -397,7 +513,7 @@ export function RoleSelectStep({
               <span>Mock Interview Coming Soon</span>
             ) : (
               <>
-                <span>Run Resume Screening Fit</span>
+                <span>{savedResume && !resumeFile ? 'Start Screening with Saved Resume' : 'Run Resume Screening Fit'}</span>
                 <ArrowRight className="w-4 h-4 stroke-[2.5]" />
               </>
             )}
