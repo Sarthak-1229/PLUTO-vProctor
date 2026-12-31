@@ -26,15 +26,24 @@ MODEL_PATH = settings.PROCESSED_DATA_DIR / "models" / "screening_model.joblib"
 DEGREE_RANKS = {
     "phd": 4,
     "doctorate": 4,
-    "master": 3,
-    "m.s.": 3,
-    "m.tech": 3,
-    "msc": 3,
     "bachelor": 2,
     "b.s.": 2,
+    "b.sc": 2,
     "b.tech": 2,
+    "b tech": 2,
     "b.e.": 2,
+    "b.e": 2,
+    "bca": 2,
     "bsc": 2,
+    "master": 3,
+    "m.s.": 3,
+    "m.sc": 3,
+    "m.tech": 3,
+    "m tech": 3,
+    "m.e.": 3,
+    "m.e": 3,
+    "mca": 3,
+    "msc": 3,
     "diploma": 1,
     "associate": 1,
 }
@@ -105,19 +114,15 @@ class ResumeService:
                 self.skill_trie.insert(key)
                 self.canonical_skills[key] = canonical
 
-            # Pass 2: aliases fill unoccupied keys only
+            # Pass 2: explicit aliases fill unoccupied keys only.
+            # NOTE: Generic taxonomy `keywords` (e.g. "dashboard", "bi", "networking", "audit")
+            # are intentionally NOT loaded as exact skill triggers to avoid false positives.
             for s in self.taxonomy:
                 canonical = s["name"]
                 for alias in s.get("aliases", []):
-                    key = alias.lower()
-                    self.skill_trie.insert(key)
-                    self.canonical_skills.setdefault(key, canonical)
-
-            # Pass 3: keywords fill unoccupied keys only (never overwrite canonical names or aliases)
-            for s in self.taxonomy:
-                canonical = s["name"]
-                for kw in s.get("keywords", []):
-                    key = kw.lower()
+                    key = alias.lower().strip()
+                    if not key:
+                        continue
                     self.skill_trie.insert(key)
                     self.canonical_skills.setdefault(key, canonical)
 
@@ -158,8 +163,9 @@ class ResumeService:
         return text.strip()
 
     def segment_sections(self, text: str) -> Dict[str, str]:
-        """Segment resume into major sections (Skills, Experience, Education, Projects)."""
+        """Segment resume into major sections (Skills, Experience, Education, Projects, Other)."""
         sections = {
+            "header": "",
             "summary": "",
             "skills": "",
             "experience": "",
@@ -168,17 +174,18 @@ class ResumeService:
             "other": "",
         }
 
-        # Heading patterns
+        # Heading patterns (ordered specific-first, trailing punctuation stripped before matching)
         patterns = [
-            (r"(?i)^(skills|technical skills|technologies|core competencies|competencies)\b", "skills"),
-            (r"(?i)^(experience|work experience|employment history|work history|professional experience)\b", "experience"),
-            (r"(?i)^(education|academic background|qualifications)\b", "education"),
-            (r"(?i)^(projects|academic projects|key projects|personal projects)\b", "projects"),
-            (r"(?i)^(summary|professional summary|profile|about me|objective)\b", "summary"),
+            (r"(?i)^(?:technical\s+skills|skills|technologies|tech\s+stack|core\s+competencies|competencies|key\s+expertise|areas?\s+of\s+expertise|expertise|tools\s*(?:and|&)\s*technologies|programming\s+languages)\b", "skills"),
+            (r"(?i)^(?:work\s+experience|professional\s+experience|employment\s+history|work\s+history|career\s+history|relevant\s+experience|experience|internships?\s*(?:and|&)\s*training|training\s*(?:and|&)\s*internships?|industrial\s+training|internships?|training)\b", "experience"),
+            (r"(?i)^(?:educational\s+qualifications|education|academic\s+background|academics|qualifications)\b", "education"),
+            (r"(?i)^(?:academic\s+projects|key\s+projects|personal\s+projects|selected\s+projects|major\s+projects|projects)\b", "projects"),
+            (r"(?i)^(?:professional\s+summary|executive\s+summary|career\s+objective|summary|profile|about\s+me|objective)\b", "summary"),
+            (r"(?i)^(?:awards?\s*(?:and|&)\s*scholarships?|honors?\s*(?:and|&)\s*awards?|awards?|scholarships?|achievements?|assessments?\s*(?:and|&)\s*certifications?|courses?\s*(?:and|&)\s*certifications?|licenses?\s*(?:and|&)\s*certifications?|certifications?|licenses?|publications?|personal\s+interests?|interests?|hobbies|extracurricular(?:\s+activities)?|activities|volunteering|languages|references|declaration)\b", "other"),
         ]
 
         lines = text.split("\n")
-        current_section = "summary"
+        current_section = "header"
         section_lines: Dict[str, List[str]] = {k: [] for k in sections}
 
         for line in lines:
@@ -186,11 +193,12 @@ class ResumeService:
             if not line_str:
                 continue
 
-            # Check if line matches a section header
+            # Check if line matches a standalone section header (allow up to 60 chars, strip trailing colons/dashes)
             matched_sec = None
-            if len(line_str) <= 45:
+            cleaned_header = line_str.rstrip(":-–—| ").strip()
+            if len(cleaned_header) <= 60 and "@" not in cleaned_header and "http" not in cleaned_header.lower():
                 for pat, sec_name in patterns:
-                    if re.search(pat, line_str):
+                    if re.fullmatch(pat, cleaned_header):
                         matched_sec = sec_name
                         break
 
@@ -204,19 +212,33 @@ class ResumeService:
 
         return sections
 
+    @staticmethod
+    def _matches_skill_alias(alias: str, text_lower: str) -> bool:
+        """Boundary-safe exact skill match that stops 'C++'/'C#' -> 'C' and 'foo.github.io' -> 'Git'."""
+        if alias == "c":
+            return bool(re.search(r"(?<![a-zA-Z0-9+#])c(?![a-zA-Z0-9+#])", text_lower))
+        if alias == "github":
+            return bool(re.search(r"(?<![a-zA-Z0-9])github(?![a-zA-Z0-9]|\.io\b)", text_lower))
+        if alias == "go":
+            # Avoid matching English verb "go" as Golang
+            return False
+        if len(alias) <= 2 and alias.isalpha():
+            # Require strict non-dot/non-hyphen boundaries for 1-2 char aliases (e.g. 'r', 'ai', 'ml', 'ts', 'js')
+            return bool(re.search(r"(?<![a-zA-Z0-9+#./-])" + re.escape(alias) + r"(?![a-zA-Z0-9+#./-])", text_lower))
+        pattern = r"(?<![a-zA-Z0-9])" + re.escape(alias) + r"(?![a-zA-Z0-9])"
+        return bool(re.search(pattern, text_lower))
+
     def extract_skills(self, text: str) -> List[str]:
-        """Layered skill extraction: Trie match -> Fuzzy Levenshtein match -> Alias normalization."""
+        """Layered skill extraction: exact canonical/alias match -> strict fuzzy match."""
         found_canonical: Set[str] = set()
         text_lower = " " + text.lower() + " "
 
-        # Layer 1: Trie & Exact Trigger match
+        # Layer 1: Exact canonical & alias boundary match
         for alias, canonical in self.canonical_skills.items():
-            pattern = r"(?<![a-zA-Z0-9])" + re.escape(alias) + r"(?![a-zA-Z0-9])"
-            if re.search(pattern, text_lower):
+            if self._matches_skill_alias(alias, text_lower):
                 found_canonical.add(canonical)
 
         # Layer 2: Fuzzy match only for longer single-word canonical skill names (len >= 7)
-        # to avoid false positives on short English words (e.g. "best" -> "REST", "just" -> "Rust", "code" -> "Node").
         words = re.findall(r"\b[a-z]{6,20}\b", text_lower)
         fuzzy_candidates = [
             s["name"]
@@ -236,8 +258,7 @@ class ResumeService:
         found_canonical: Set[str] = set()
         text_lower = " " + text.lower() + " "
         for alias, canonical in self.canonical_skills.items():
-            pattern = r"(?<![a-zA-Z0-9])" + re.escape(alias) + r"(?![a-zA-Z0-9])"
-            if re.search(pattern, text_lower):
+            if self._matches_skill_alias(alias, text_lower):
                 found_canonical.add(canonical)
         return sorted(list(found_canonical))
 
@@ -393,48 +414,89 @@ class ResumeService:
             )
         return True, "", details
 
-    def parse_experience_years(self, text: str) -> Tuple[float, List[Tuple[float, float]]]:
-        """Extract date ranges, convert to year intervals, merge overlaps, and compute total experience."""
-        current_year = datetime.now().year + (datetime.now().month / 12.0)
-        intervals: List[Tuple[float, float]] = []
+    def _to_year_float(self, year_str: str, month_str: Optional[str], day_str: Optional[str], *, is_end: bool = False) -> float:
+        y = int(year_str)
+        m = 1 if not month_str else MONTH_MAP.get(re.sub(r"[^a-z]", "", month_str.lower())[:3], 1)
+        if day_str:
+            d = max(1, min(31, int(day_str)))
+            try:
+                dt = datetime(y, m, d)
+            except ValueError:
+                dt = datetime(y, m, 28)
+            day_of_year = dt.timetuple().tm_yday - 1
+            return y + (day_of_year / 365.25)
+        if month_str:
+            # Month-only range: end month includes month span cleanly
+            return y + ((m - 1) / 12.0) + (1.0 / 12.0 if is_end else 0.0)
+        return float(y)
 
-        # Pattern 1: e.g. "Jan 2020 - Mar 2023" or "2019 - Present"
+    def parse_experience_years(self, text: str) -> Tuple[float, List[Tuple[float, float]]]:
+        """Extract exact date ranges (day/month/year), cap at today, merge overlaps, and sum years.
+
+        CALLERS MUST pass only the experience/internship section (never education or full raw_text).
+        """
+        if not (text or "").strip():
+            return 0.0, []
+
+        now = datetime.now()
+        current_year = now.year + ((now.timetuple().tm_yday - 1) / 365.25)
+        intervals: List[Tuple[float, float]] = []
+        used_spans: List[Tuple[int, int]] = []
+
+        # Pattern 1: Day-Month-Year ranges, e.g. "09 Jul 2026 – 20 Jul 2026" or "Jul 09, 2026 - Jul 20, 2026"
+        dmy_pattern = re.compile(
+            r"\b(?:(\d{1,2})\s+([A-Za-z]{3,9})\.?\s+|([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+)(20\d{2}|19\d{2})"
+            r"\s*(?:-|–|—|to)\s*"
+            r"(?:(\d{1,2})\s+([A-Za-z]{3,9})\.?\s+(20\d{2}|19\d{2})|([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(20\d{2}|19\d{2})|(present|current))\b",
+            re.IGNORECASE,
+        )
+        for match in dmy_pattern.finditer(text):
+            d1a, m1a, m1b, d1b, y1, d2a, m2a, y2a, m2b, d2b, y2b, pres = match.groups()
+            start_y = self._to_year_float(y1, m1a or m1b, d1a or d1b)
+            if pres:
+                end_y = current_year
+            else:
+                end_y = self._to_year_float(y2a or y2b, m2a or m2b, d2a or d2b, is_end=True)
+            if start_y > current_year:
+                continue
+            end_y = min(end_y, current_year)
+            if end_y >= start_y and (end_y - start_y) <= 35:
+                intervals.append((start_y, end_y))
+                used_spans.append(match.span())
+
+        # Pattern 2: Month-Year or Year-Year ranges, e.g. "Jan 2020 - Mar 2023" or "2019 - Present"
         date_pattern = re.compile(
             r"\b([A-Za-z]{3,9}\.?\s+)?(20\d{2}|19\d{2})\s*(?:-|–|—|to)\s*([A-Za-z]{3,9}\.?\s+)?(20\d{2}|19\d{2}|present|current)\b",
             re.IGNORECASE,
         )
-
         for match in date_pattern.finditer(text):
+            ms, me = match.span()
+            if any(not (me <= us or ms >= ue) for us, ue in used_spans):
+                continue
             m1, y1, m2, y2 = match.groups()
-            start_y = float(y1)
-            if m1:
-                month_str = re.sub(r"[^a-z]", "", m1.lower())[:3]
-                if month_str in MONTH_MAP:
-                    start_y += (MONTH_MAP[month_str] - 1) / 12.0
-
+            start_y = self._to_year_float(y1, m1, None)
             if y2.lower() in ["present", "current"]:
                 end_y = current_year
             else:
-                end_y = float(y2)
-                if m2:
-                    month_str = re.sub(r"[^a-z]", "", m2.lower())[:3]
-                    if month_str in MONTH_MAP:
-                        end_y += (MONTH_MAP[month_str] - 1) / 12.0
-
+                end_y = self._to_year_float(y2, m2, None, is_end=True)
+            if start_y > current_year:
+                continue
+            end_y = min(end_y, current_year)
             if end_y >= start_y and (end_y - start_y) <= 35:
                 intervals.append((start_y, end_y))
 
-        # Pattern 2: Explicit mentions like "3+ years of experience" or "5 years"
-        exp_mention = re.findall(r"\b(\d{1,2})\+?\s*(?:years?|yrs?)(?:\s+of)?\s+experience\b", text, re.IGNORECASE)
+        # Pattern 3: Explicit mentions like "3+ years of experience"
+        exp_mention = re.findall(
+            r"\b(\d{1,2})\+?\s*(?:years?|yrs?)(?:\s+of)?\s+(?:work\s+|relevant\s+|industry\s+|professional\s+)?experience\b",
+            text,
+            re.IGNORECASE,
+        )
         explicit_years = [float(y) for y in exp_mention if 1 <= float(y) <= 40]
 
         if intervals:
             merged = merge_intervals(intervals)
             calculated_duration = total_duration(merged)
-            if explicit_years:
-                final_years = max(calculated_duration, max(explicit_years))
-            else:
-                final_years = calculated_duration
+            final_years = max(calculated_duration, max(explicit_years)) if explicit_years else calculated_duration
             return round(final_years, 1), merged
 
         if explicit_years:
@@ -537,7 +599,19 @@ class ResumeService:
         is_valid_resume, invalid_reason, validation_details = self.validate_is_resume(
             raw_text, sections, filename, exact_skills=exact_skills
         )
-        exp_years, intervals = self.parse_experience_years(sections["experience"] or raw_text)
+        # NEVER fall back to raw_text for experience date ranges (avoids parsing EDUCATION years like "2024–2028").
+        if sections["experience"].strip():
+            exp_years, intervals = self.parse_experience_years(sections["experience"])
+        else:
+            # Only check explicit "X years of experience" mentions in summary when no experience section exists.
+            explicit_hits = re.findall(
+                r"\b(\d{1,2})\+?\s*(?:years?|yrs?)(?:\s+of)?\s+(?:work\s+|relevant\s+|industry\s+|professional\s+)?experience\b",
+                sections["summary"],
+                re.IGNORECASE,
+            )
+            valid_explicit = [float(y) for y in explicit_hits if 1 <= float(y) <= 40]
+            exp_years = round(max(valid_explicit), 1) if valid_explicit else 0.0
+            intervals = []
         education = self.detect_education(sections["education"] or raw_text)
         contact = self.extract_contact_and_links(raw_text, sections)
 

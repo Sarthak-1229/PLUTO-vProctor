@@ -101,3 +101,69 @@ def test_candidate_profile_reports_onboarding_complete_requires_resume(monkeypat
         assert pbody["has_active_resume"] is True
         assert pbody["onboarding_complete"] is True
     reset_rate_limits()
+
+
+def test_student_resume_never_counts_education_years_or_false_positive_skills():
+    svc = ResumeService()
+    student_resume = (
+        "STUDENT NAME\n"
+        "B.Tech. - Computer Engineering (Software Engineering)\n"
+        "Pune, Maharashtra, India | +91-9000000000 | student@example.edu\n"
+        "PROFESSIONAL SUMMARY\n"
+        "Software Engineering student focused on AI/ML and web development.\n"
+        "KEY EXPERTISE\n"
+        "Technical: Object-Oriented Programming (C++, Java), SQL, HTML, CSS\n"
+        "EDUCATION\n"
+        "Example College of Engineering, Pune | 2024–2028\n"
+        "B.Tech. - Computer Engineering (Software Engineering) | CGPA: 8.03/10\n"
+        "AWARDS AND SCHOLARSHIPS\n"
+        "• Merit scholarship\n"
+        "INTERNSHIPS AND TRAINING\n"
+        "Udemy | 09 Jul 2026 – 20 Jul 2026\n"
+        "Key skills: Microsoft Power BI, Databricks.\n"
+        "Cisco Networking Academy | 05 Jun 2026 – 15 Jul 2026\n"
+        "Key skills: Artificial Intelligence, relational database engineering.\n"
+        "AICTE Boot Camp | 09 Jun 2025 – 04 Jul 2025\n"
+        "Student training focused on cybersecurity fundamentals.\n"
+        "PROJECTS\n"
+        "CropShield AI | 09 Oct 2026 – 10 Oct 2026 | Team size: 4\n"
+        "Sentinel-2 imagery with interactive web dashboard and MongoDB.\n"
+        "Smart Complaint System | 25 Sep 2025 – 19 May 2026 | Mentor: Dr. Example Name\n"
+        "Built with Python, Flask, SQLite, HTML, CSS, and JavaScript. https://user.github.io/demo/\n"
+        "ASSESSMENTS AND CERTIFICATIONS\n"
+        "AI Fluency | Anthropic\n"
+        "PERSONAL INTERESTS\n"
+        "Reading and sketching.\n"
+    )
+    parsed = svc.parse_resume(student_resume.encode("utf-8"), "student_resume.txt")
+    # Must NOT parse 2024-2028 graduation range as 4.0 years of work experience!
+    assert parsed["experience_years"] <= 0.3
+    assert parsed["education"]["degree"] == "Bachelor"
+    assert parsed["education"]["fields"] == ["Software Engineering"]
+    assert parsed["contact"]["bio"].startswith("Software Engineering student")
+    assert "KEY EXPERTISE" not in parsed["contact"]["bio"]
+    # Real skills detected
+    for expected in ("C++", "Java", "SQL", "HTML", "CSS", "OOP & Design Patterns", "Python", "Flask", "SQLite", "JavaScript", "MongoDB", "Power BI", "Databricks"):
+        assert expected in parsed["skills"], f"Missing expected skill: {expected} in {parsed['skills']}"
+    # False positives eliminated
+    for bad in ("Backup & Disaster Recovery", "Microsoft Sentinel", "Grafana", "Tableau", "C", "Git & Version Control"):
+        assert bad not in parsed["skills"], f"False positive skill: {bad} in {parsed['skills']}"
+
+    # Student resume with NO experience/internship section at all must return 0.0 years (never 4.0!)
+    no_exp = (
+        "FRESHER USER\n"
+        "fresher@example.edu\n"
+        "SUMMARY\n"
+        "Undergraduate software engineering student seeking an internship.\n"
+        "SKILLS\n"
+        "Python, SQL, JavaScript\n"
+        "EDUCATION\n"
+        "MIT Academy of Engineering | 2024–2028\n"
+        "B.Tech. Computer Engineering | CGPA: 8.5/10\n"
+        "PROJECTS\n"
+        "Todo App | 2025 – 2026\n"
+    )
+    parsed_fresher = svc.parse_resume(no_exp.encode("utf-8"), "fresher.txt")
+    assert parsed_fresher["experience_years"] == 0.0
+    assert parsed_fresher["experience_intervals"] == []
+
